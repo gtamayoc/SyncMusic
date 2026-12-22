@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SyncMusic</string>
+    <string name="privacy_policy_title">Política de privacidad</string>
+    <string name="privacy_policy_content_description">Ver política de privacidad</string>
+    <string name="privacy_policy_summary" formatted="false">SyncMusic funciona 100 % en tu dispositivo y no tiene servidores propios, analítica ni anuncios.\n\n• Credenciales: los tokens de Spotify y las cookies de sesión de YouTube Music se guardan cifrados localmente mediante Android Keystore y están excluidos de copias de seguridad.\n• Conexiones directas: la app solo se comunica directamente con las APIs de Spotify y YouTube Music para leer tus listas y crear las copias en el destino que elijas.\n• Eliminación de datos: pulsa «Desconectar» en cualquier cuenta para borrar de inmediato sus tokens y cookies locales, o desinstala la app para eliminar todo.</string>
+</resources>

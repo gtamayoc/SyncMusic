@@ -1,0 +1,27 @@
+# Build & Gradle
+.gradle/
+.kotlin/
+build/
+app/build/
+app/release/
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.hprof
+*.log
+
+# Local configuration & secrets
+local.properties
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

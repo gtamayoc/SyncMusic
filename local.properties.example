@@ -1,0 +1,4 @@
+# Copy to local.properties and fill in your local paths and Spotify Client ID.
+sdk.dir=C\:\\Users\\<your-user>\\AppData\\Local\\Android\\Sdk
+SPOTIFY_CLIENT_ID=your_spotify_client_id_here
+SPOTIFY_REDIRECT_URI=http://127.0.0.1:43219/callback
