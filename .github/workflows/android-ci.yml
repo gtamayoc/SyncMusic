@@ -3,8 +3,24 @@ name: Android CI
 on:
   push:
     branches: ["main"]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - ".github/workflows/android-ci.yml"
   pull_request:
     branches: ["main"]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - "gradlew"
+      - ".github/workflows/android-ci.yml"
   workflow_dispatch:
 
 permissions:
@@ -22,16 +38,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
@@ -39,17 +55,17 @@ jobs:
       - name: Run unit tests, Android Lint, and assemble debug APK
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
 
-      - name: Upload Lint report
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Upload Lint report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
         with:
           name: lint-report-debug
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
-      - name: Upload Unit Test report
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Upload Unit Test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
         with:
           name: unit-test-report-debug
           path: app/build/reports/tests/testDebugUnitTest
