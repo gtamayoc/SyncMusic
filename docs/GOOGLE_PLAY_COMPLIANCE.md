@@ -29,7 +29,8 @@ El escáner estático marca cualquier `android:scheme` personalizado sin `assetl
 Actualiza `.app-review-readiness.json` cambiando cada `"todo"` a `"pass"` y actualiza `"checked_on"` antes de subir el AAB de producción:
 
 1. **URL pública de Política de Privacidad**
-   - Publica `PRIVACY_POLICY.md` en una URL HTTPS accesible públicamente (por ejemplo, GitHub Pages o raw/web page estable) y configúrala en **Play Console → Contenido de la app → Política de privacidad**.
+   - Publicada vía GitHub Pages en [`https://gtamayoc.github.io/SyncMusic/privacy-policy.html`](https://gtamayoc.github.io/SyncMusic/privacy-policy.html) (fuente en `docs/privacy-policy.html` y `PRIVACY_POLICY.md`) y página dedicada de eliminación de datos en [`https://gtamayoc.github.io/SyncMusic/data-deletion.html`](https://gtamayoc.github.io/SyncMusic/data-deletion.html). Configura ambas en **Play Console → Contenido de la app → Política de privacidad / Seguridad de los datos**.
+   - Los textos listos para copiar de la ficha de tienda y las respuestas de *Data Safety* están en [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md).
 2. **Formulario de Seguridad de los datos (Data Safety)**
    - Declara con exactitud que SyncMusic **no recopila ni comparte datos de usuario con terceros ni servidores propios** (procesamiento exclusivamente en el dispositivo; comunicación directa con Spotify y YouTube Music iniciada por el usuario).
    - Marca que los datos están cifrados en tránsito (HTTPS) y que no se crea cuenta propia de SyncMusic.

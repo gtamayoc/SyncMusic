@@ -1,0 +1,85 @@
+name: Reporte de error (Bug Report)
+description: Reporta un fallo en SyncMusic para ayudarnos a reproducirlo y corregirlo
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportar un error en **SyncMusic**.
+        **Importante:** nunca incluyas tokens OAuth, cookies de sesión, `local.properties` ni claves privadas. Para vulnerabilidades de seguridad, usa `SECURITY.md`.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Descripción del error
+      description: Describe de forma clara y breve qué ocurrió.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      description: Indica los pasos exactos para volver a provocar el fallo.
+      placeholder: |
+        1. Inicia sesión en Spotify y YouTube Music
+        2. Selecciona la dirección ...
+        3. Elige la lista ...
+        4. Pulsa Transferir y observa el error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportamiento esperado
+      description: ¿Qué esperabas que ocurriera?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: direction
+    attributes:
+      label: Dirección de transferencia
+      options:
+        - "Spotify -> YouTube Music"
+        - "YouTube Music -> Spotify"
+        - "Ambos"
+        - "No aplica (inicio de sesión / interfaz)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: spotify_auth
+    attributes:
+      label: Modo de autenticación de Spotify
+      options:
+        - "OAuth 2.0 PKCE (navegador externo)"
+        - "Sesión web (WebView)"
+        - "No aplica"
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Versión de SyncMusic
+      placeholder: "1.0.1 (2)"
+    validations:
+      required: true
+
+  - type: input
+    id: device_os
+    attributes:
+      label: Versión de Android y modelo del dispositivo
+      placeholder: "Android 15 — Pixel 8"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Registros o capturas (opcional)
+      description: Añade mensajes de error o capturas (revisa que no contengan datos personales ni tokens).
+      render: text

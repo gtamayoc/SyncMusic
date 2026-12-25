@@ -1,0 +1,36 @@
+name: Solicitud de mejora (Feature Request)
+description: Propón una mejora alineada con el enfoque minimalista de SyncMusic
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por proponer una mejora para **SyncMusic**.
+        Ten en cuenta que la app mantiene un alcance minimalista y **100 % local (client-first)**: transferir playlists y «Canciones que me gustan» entre Spotify y YouTube Music, sin backend propio, analítica ni funciones sociales.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué problema concreto resuelve esta mejora?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solución propuesta
+      description: Describe cómo te gustaría que funcionara.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: scope_check
+    attributes:
+      label: Comprobación de alcance
+      options:
+        - label: Esta propuesta no requiere un servidor backend propio ni SDKs de analítica/publicidad.
+          required: true
+        - label: He revisado los issues existentes para confirmar que no está duplicada.
+          required: true

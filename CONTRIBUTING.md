@@ -40,3 +40,9 @@ Ejecuta la puerta de calidad completa desde la raíz del proyecto:
   ```
 
 Asegúrate de que las pruebas unitarias, Android Lint y la compilación debug finalicen sin errores antes de abrir una solicitud de cambios.
+
+## Pull Requests e Issues
+
+- Usa las plantillas de issues en `.github/ISSUE_TEMPLATE/` para reportar errores o proponer mejoras (para seguridad, usa [`SECURITY.md`](SECURITY.md)).
+- Al abrir un Pull Request, completa la lista de verificación de `.github/PULL_REQUEST_TEMPLATE.md` y vincula el issue relacionado (`Closes #...`).
+- Al participar en este repositorio aceptas seguir nuestro [Código de Conducta](CODE_OF_CONDUCT.md).

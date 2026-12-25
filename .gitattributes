@@ -1,0 +1,39 @@
+# Auto detect text files and normalize line endings
+* text=auto
+
+# Keep shell scripts and Gradle wrapper LF on all platforms
+gradlew text eol=lf
+*.sh text eol=lf
+
+# Windows batch script CRLF
+*.bat text eol=crlf
+
+# Source and docs LF
+*.kt text eol=lf
+*.kts text eol=lf
+*.xml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.pro text eol=lf
+*.properties text eol=lf
+*.toml text eol=lf
+
+# Binary assets
+*.jar binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+
+# Exclude repo-only metadata from release archives
+.github/ export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
+.app-review-readiness.json export-ignore
+AGENTS.md export-ignore
+tasks/ export-ignore

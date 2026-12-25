@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Política de Privacidad
+    url: https://gtamayoc.github.io/SyncMusic/privacy-policy.html
+    about: Consulta cómo SyncMusic protege tus datos localmente en el dispositivo.
+  - name: Reportar vulnerabilidad de seguridad
+    url: https://github.com/gtamayoc/SyncMusic/blob/main/SECURITY.md
+    about: Canal privado para reportar fallos de seguridad (no abras issues públicos).
+  - name: Soporte y preguntas frecuentes
+    url: https://github.com/gtamayoc/SyncMusic/blob/main/SUPPORT.md
+    about: Soluciones rápidas para OAuth de Spotify, errores 403 y eliminación de datos.

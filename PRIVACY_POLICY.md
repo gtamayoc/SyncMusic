@@ -1,6 +1,6 @@
 # Política de Privacidad — SyncMusic
 
-**Última actualización:** 21 de diciembre de 2026
+**Última actualización:** 25 de diciembre de 2026
 
 SyncMusic es una aplicación Android **100 % local (client-first)** diseñada únicamente para transferir tus listas de reproducción (incluyendo «Canciones que me gustan») entre tu cuenta de Spotify y tu cuenta de YouTube Music.
 
@@ -32,4 +32,9 @@ SyncMusic no crea cuentas propias. Puedes eliminar todos tus datos locales en cu
 
 ## 5. Contacto
 
-Para consultas relacionadas con la privacidad o el cumplimiento de esta política, utiliza el canal de soporte publicado en la ficha de Google Play o en el repositorio del proyecto.
+Para consultas relacionadas con la privacidad o el cumplimiento de esta política:
+
+- **Correo electrónico:** [gtamayoc@ufpso.edu.co](mailto:gtamayoc@ufpso.edu.co)
+- **Repositorio oficial:** [https://github.com/gtamayoc/SyncMusic](https://github.com/gtamayoc/SyncMusic)
+- **Versión web pública (Google Play):** [https://gtamayoc.github.io/SyncMusic/privacy-policy.html](https://gtamayoc.github.io/SyncMusic/privacy-policy.html)
+- **Guía de eliminación de datos:** [https://gtamayoc.github.io/SyncMusic/data-deletion.html](https://gtamayoc.github.io/SyncMusic/data-deletion.html)
