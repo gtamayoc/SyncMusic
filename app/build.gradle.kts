@@ -17,10 +17,24 @@ val localProps = Properties().apply {
 fun escapeBuildConfigString(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 
+fun resolveSetting(key: String): String =
+    (System.getenv(key) ?: localProps.getProperty(key, "")).trim()
+
 val spotifyClientId = localProps.getProperty("SPOTIFY_CLIENT_ID", "").trim()
 val spotifyRedirectUri = localProps.getProperty("SPOTIFY_REDIRECT_URI", "http://127.0.0.1:43219/callback")
     .trim()
     .ifEmpty { "http://127.0.0.1:43219/callback" }
+
+val releaseStoreFilePath = resolveSetting("RELEASE_STORE_FILE")
+val releaseStorePassword = resolveSetting("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = resolveSetting("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = resolveSetting("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword
+).all { it.isNotEmpty() }
 
 android {
     namespace = "com.syncmusic"
@@ -37,6 +51,17 @@ android {
         buildConfigField("String", "SPOTIFY_REDIRECT_URI", "\"${escapeBuildConfigString(spotifyRedirectUri)}\"")
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -45,6 +70,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

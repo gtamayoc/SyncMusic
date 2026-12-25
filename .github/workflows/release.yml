@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing Git tag to build and attach APK (e.g. v1.0.1)"
+        description: "Existing Git tag to build and attach APK/AAB (e.g. v1.0.1)"
         required: true
         type: string
 
@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-apk:
-    name: Build & Attach APK to Release
+  release-build:
+    name: Build & Attach Release Artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -63,29 +63,63 @@ jobs:
             } > local.properties
           fi
 
+      - name: Detect release signing secrets
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+            printf '%s' "$KS_B64" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
 
-      - name: Run unit tests, Android Lint, and assemble debug APK
+      - name: Run tests, lint, and build signed release APK + AAB
+        if: steps.signing.outputs.has_signing == 'true'
+        env:
+          RELEASE_STORE_FILE: ${{ runner.temp }}/upload-keystore.jks
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease --stacktrace
+
+      - name: Run tests, lint, and build debug APK (fallback when unsigned)
+        if: steps.signing.outputs.has_signing != 'true'
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
 
       - name: Prepare release artifacts
         env:
           TAG: ${{ steps.meta.outputs.tag }}
+          HAS_SIGNING: ${{ steps.signing.outputs.has_signing }}
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/SyncMusic-${TAG}-debug.apk"
-          (cd dist && sha256sum "SyncMusic-${TAG}-debug.apk" > "SyncMusic-${TAG}-sha256.txt")
+          if [ "$HAS_SIGNING" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist/SyncMusic-${TAG}-release.apk"
+            cp app/build/outputs/bundle/release/app-release.aab "dist/SyncMusic-${TAG}-release.aab"
+            (cd dist && sha256sum "SyncMusic-${TAG}-release.apk" "SyncMusic-${TAG}-release.aab" > "SyncMusic-${TAG}-sha256.txt")
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/SyncMusic-${TAG}-debug.apk"
+            (cd dist && sha256sum "SyncMusic-${TAG}-debug.apk" > "SyncMusic-${TAG}-sha256.txt")
+          fi
 
-      - name: Upload APK assets to GitHub Release
+      - name: Upload artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          APK="dist/SyncMusic-${TAG}-debug.apk"
-          SHA="dist/SyncMusic-${TAG}-sha256.txt"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" "$SHA" --clobber
+            gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" "$APK" "$SHA" --title "SyncMusic $TAG" --generate-notes
+            gh release create "$TAG" dist/* --title "SyncMusic $TAG" --generate-notes
           fi
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload-keystore.jks"

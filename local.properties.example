@@ -2,3 +2,10 @@
 sdk.dir=C\:\\Users\\<your-user>\\AppData\\Local\\Android\\Sdk
 SPOTIFY_CLIENT_ID=your_spotify_client_id_here
 SPOTIFY_REDIRECT_URI=http://127.0.0.1:43219/callback
+
+# Optional: Release signing (keep keystore outside the repo; never commit real credentials).
+# You can also provide these as environment variables (CI uses GitHub Actions Secrets).
+# RELEASE_STORE_FILE=C\:\\Users\\<your-user>\\.android-keys\\syncmusic-upload.jks
+# RELEASE_STORE_PASSWORD=your_keystore_password
+# RELEASE_KEY_ALIAS=syncmusic-upload
+# RELEASE_KEY_PASSWORD=your_key_password
