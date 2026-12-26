@@ -1,0 +1,265 @@
+package com.giutaca123.syncmusic.data.ytmusic
+
+import android.content.Intent
+import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
+import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
+import com.giutaca123.syncmusic.domain.model.TrackInfo
+import com.giutaca123.syncmusic.domain.model.YouTubeAuthSession
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+
+class YouTubeMusicApiClientTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var client: YouTubeMusicApiClient
+    private var forceRefreshCalls = 0
+    private var currentToken = "yt-token-1"
+
+    private val fakeAuth = object : YouTubeAuthProvider {
+        override suspend fun requestAuthorization(): YouTubeAuthRequestResult =
+            YouTubeAuthRequestResult.Authorized(currentToken)
+
+        override fun extractAccessTokenFromIntent(data: Intent?): String? = currentToken
+
+        override suspend fun saveAuthorizedSession(
+            accessToken: String,
+            displayName: String,
+            channelId: String?
+        ): YouTubeAuthSession = YouTubeAuthSession(accessToken, Long.MAX_VALUE, displayName, channelId)
+
+        override suspend fun getValidAccessToken(forceRefresh: Boolean): String {
+            if (forceRefresh) {
+                forceRefreshCalls++
+                currentToken = "yt-token-refreshed"
+            }
+            return currentToken
+        }
+
+        override suspend fun disconnect() = Unit
+    }
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        forceRefreshCalls = 0
+        currentToken = "yt-token-1"
+        client = YouTubeMusicApiClient(
+            authProvider = fakeAuth,
+            httpClient = OkHttpClient(),
+            baseUrl = server.url("/youtube/v3").toString().trimEnd('/')
+        )
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    @Test
+    fun `fetchAccountInfo reads channel id and title`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"items":[{"id":"UC123","snippet":{"title":"Rock &amp; Pop"}}]}"""
+            )
+        )
+        val info = client.fetchAccountInfo("explicit-tok")
+        assertEquals("UC123", info.id)
+        assertEquals("Rock & Pop", info.title)
+        val req = server.takeRequest()
+        assertEquals("Bearer explicit-tok", req.getHeader("Authorization"))
+        assertTrue(req.path!!.startsWith("/youtube/v3/channels?"))
+    }
+
+    @Test
+    fun `listPlaylists prepends Liked Songs and paginates`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"items":[{"id":"PL1","snippet":{"title":"Favoritas"},"contentDetails":{"itemCount":12}}],"nextPageToken":"p2"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"items":[{"id":"PL2","snippet":{"title":"Chill &amp; Study"},"contentDetails":{"itemCount":5}}]}"""
+            )
+        )
+
+        val lists = client.listPlaylists()
+        assertEquals(3, lists.size)
+        assertEquals(LIKED_SONGS_PLAYLIST_ID, lists[0].id)
+        assertEquals(LIKED_SONGS_PLAYLIST_NAME, lists[0].name)
+        assertTrue(lists[0].isLikedSongs)
+        assertEquals("PL1", lists[1].id)
+        assertEquals(12, lists[1].trackCount)
+        assertEquals("PL2", lists[2].id)
+        assertEquals("Chill & Study", lists[2].name)
+        assertTrue(server.takeRequest().path!!.contains("mine=true"))
+        assertTrue(server.takeRequest().path!!.contains("pageToken=p2"))
+    }
+
+    @Test
+    fun `getPlaylistTracks for Liked Songs filters category 10 music only and parses ISO durations`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "items": [
+                    {
+                      "id": "vid-music",
+                      "snippet": {"title": "Yellow", "channelTitle": "Coldplay", "categoryId": "10"},
+                      "contentDetails": {"duration": "PT4M29S"}
+                    },
+                    {
+                      "id": "vid-gaming",
+                      "snippet": {"title": "Gameplay", "channelTitle": "Gamer", "categoryId": "20"},
+                      "contentDetails": {"duration": "PT1H02M03S"}
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val tracks = client.getPlaylistTracks(LIKED_SONGS_PLAYLIST_ID)
+        assertEquals(1, tracks.size)
+        assertEquals("vid-music", tracks[0].id)
+        assertEquals("Yellow", tracks[0].title)
+        assertEquals(listOf("Coldplay"), tracks[0].artists)
+        assertEquals(269_000L, tracks[0].durationMs)
+        assertEquals(3_723_000L, YouTubeMusicApiClient.parseIsoDurationMs("PT1H02M03S"))
+        assertTrue(server.takeRequest().path!!.contains("myRating=like"))
+    }
+
+    @Test
+    fun `getPlaylistTracks skips deleted and private videos and enriches with videos list`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "items": [
+                    {
+                      "snippet": {"title": "Track 1", "videoOwnerChannelTitle": "Artist 1", "resourceId": {"videoId": "v1"}},
+                      "contentDetails": {"videoId": "v1"}
+                    },
+                    {
+                      "snippet": {"title": "Deleted video", "resourceId": {"videoId": "v2"}},
+                      "contentDetails": {"videoId": "v2"}
+                    },
+                    {
+                      "snippet": {"title": "Private video", "resourceId": {"videoId": "v3"}},
+                      "contentDetails": {"videoId": "v3"}
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "items": [
+                    {
+                      "id": "v1",
+                      "snippet": {"title": "Track 1 Official", "channelTitle": "Artist 1 - Topic"},
+                      "contentDetails": {"duration": "PT3M15S"}
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val tracks = client.getPlaylistTracks("PL-100")
+        assertEquals(1, tracks.size)
+        assertEquals("v1", tracks[0].id)
+        assertEquals("Track 1 Official", tracks[0].title)
+        assertEquals(195_000L, tracks[0].durationMs)
+        assertTrue(server.takeRequest().path!!.contains("playlistId=PL-100"))
+        assertTrue(server.takeRequest().path!!.contains("id=v1"))
+    }
+
+    @Test
+    fun `searchCandidates uses music category and decodes HTML entities`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "items": [
+                    {
+                      "id": {"videoId": "yt-9"},
+                      "snippet": {"title": "Rock &amp; Roll &#39;Live&#39;", "channelTitle": "Band"}
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val candidates = client.searchCandidates(TrackInfo("s1", "Rock & Roll", listOf("Band")))
+        assertEquals(1, candidates.size)
+        assertEquals("yt-9", candidates[0].id)
+        assertEquals("Rock & Roll 'Live'", candidates[0].title)
+        val req = server.takeRequest()
+        assertTrue(req.path!!.contains("videoCategoryId=10"))
+        assertTrue(req.path!!.contains("type=video"))
+    }
+
+    @Test
+    fun `createPlaylistWithTracks creates private playlist and inserts items`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":"PL-NEW"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"item1"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"item2"}"""))
+
+        val id = client.createPlaylistWithTracks("Mix", "Desc", listOf("v1", "v2"))
+        assertEquals("PL-NEW", id)
+        val createReq = server.takeRequest()
+        assertEquals("POST", createReq.method)
+        assertTrue(createReq.body.readUtf8().contains("\"privacyStatus\":\"private\""))
+
+        val itemReq1 = server.takeRequest()
+        assertEquals("POST", itemReq1.method)
+        assertTrue(itemReq1.body.readUtf8().contains("\"videoId\":\"v1\""))
+
+        val itemReq2 = server.takeRequest()
+        assertTrue(itemReq2.body.readUtf8().contains("\"videoId\":\"v2\""))
+    }
+
+    @Test
+    fun `deletePlaylist calls DELETE endpoint and rejects Liked Songs`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        client.deletePlaylist("PL-DEL")
+        val req = server.takeRequest()
+        assertEquals("DELETE", req.method)
+        assertEquals("/youtube/v3/playlists?id=PL-DEL", req.path)
+
+        val err = runCatching { client.deletePlaylist(LIKED_SONGS_PLAYLIST_ID) }.exceptionOrNull()
+        assertTrue(err is IllegalArgumentException)
+    }
+
+    @Test
+    fun `retries once on 401 and surfaces clear Spanish error on 403 quotaExceeded`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+        client.listPlaylists()
+        assertEquals(1, forceRefreshCalls)
+        assertEquals("Bearer yt-token-1", server.takeRequest().getHeader("Authorization"))
+        assertEquals("Bearer yt-token-refreshed", server.takeRequest().getHeader("Authorization"))
+
+        server.enqueue(
+            MockResponse().setResponseCode(403)
+                .setBody("""{"error":{"errors":[{"reason":"quotaExceeded"}]}}""")
+        )
+        val err = runCatching { client.listPlaylists() }.exceptionOrNull()
+        assertTrue(err is IOException)
+        assertTrue(err!!.message.orEmpty().contains("cuota diaria"))
+    }
+}

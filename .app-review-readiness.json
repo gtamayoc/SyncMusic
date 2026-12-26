@@ -1,6 +1,7 @@
 {
-  "build": "1.0.1 (2)",
-  "checked_on": "2026-12-21",
+  "build": "1.1.0 (3)",
+  "package": "com.giutaca123.syncmusic",
+  "checked_on": "2026-12-25",
   "enforce": false,
   "checks": {
     "demo_account": "todo",
@@ -8,12 +9,13 @@
     "review_notes": "todo",
     "screenshots_match_build": "todo",
     "account_deletion_device_test": "todo",
-    "privacy_labels_match_runtime": "todo",
+    "privacy_labels_match_runtime": "pass",
     "iap_reachable_by_reviewer": "n/a"
   },
   "notes": {
-    "live_backend": "SyncMusic is a client-only Android app with no custom backend; it connects directly from the device to Spotify and YouTube Music APIs.",
+    "live_backend": "SyncMusic is a client-only Android app with no custom backend; it connects directly from the device to official Spotify Web API and YouTube Data API v3.",
     "iap_reachable_by_reviewer": "SyncMusic is free and has no in-app purchases or subscriptions.",
-    "account_deletion_device_test": "SyncMusic does not create its own user accounts; verify on device that tapping Desconectar clears all local tokens and WebView cookies."
+    "account_deletion_device_test": "SyncMusic does not create its own user accounts; verify on device that tapping Desconectar clears all local encrypted OAuth tokens (and attempts Google token revocation).",
+    "privacy_labels_match_runtime": "Updated PRIVACY_POLICY.md, docs/privacy-policy.html, docs/data-deletion.html, and in-app dialog to match official OAuth + play-services-auth runtime behavior."
   }
 }

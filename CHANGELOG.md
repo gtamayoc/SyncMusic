@@ -1,10 +1,12 @@
 # Changelog
 
-Todos los cambios notables de este proyecto se documentarán en este archivo.
+Todos los cambios notables de este proyecto se documentarán en este archivo. Para el registro detallado orientado a Google Play (tracks, `versionCode` y resultados de subida), consulta [`BITACORA.md`](BITACORA.md).
 
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y este proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
+
+- Preparación **Play-Store-safe (`1.1.0`, `versionCode = 3`)**: migración de paquete a `com.giutaca123.syncmusic`, eliminación de WebViews/APIs privadas (InnerTube y Pathfinder), autenticación oficial con Google Play Services `AuthorizationClient` + **YouTube Data API v3**, Spotify únicamente vía OAuth 2.0 PKCE, eliminación de playlists seleccionadas para pruebas y adopción de plantillas (`BITACORA.md`, `CHECKLIST-LANZAMIENTO.md`). Ver detalle completo en [`BITACORA.md`](BITACORA.md).
 
 ## [1.0.1] - 2026-12-25
 

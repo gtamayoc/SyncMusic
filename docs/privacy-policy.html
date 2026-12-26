@@ -24,11 +24,11 @@
     <section class="card">
       <span class="badge">Última actualización / Last updated: 25 de diciembre de 2026</span>
       <h1>Política de Privacidad — SyncMusic</h1>
-      <p class="meta">Idioma / Language: <a href="#es">Español</a> · <a href="#en">English</a></p>
+      <p class="meta">Paquete / Package: <code>com.giutaca123.syncmusic</code> · Idioma / Language: <a href="#es">Español</a> · <a href="#en">English</a></p>
 
       <div id="es">
         <p>
-          SyncMusic es una aplicación Android <strong>100 % local (client-first)</strong> diseñada únicamente para transferir tus listas de reproducción (incluyendo «Canciones que me gustan») entre tu cuenta de Spotify y tu cuenta de YouTube Music.
+          SyncMusic es una aplicación Android <strong>100 % local (client-first)</strong> diseñada únicamente para transferir y gestionar tus listas de reproducción (incluyendo «Canciones que me gustan») entre tu cuenta de Spotify y tu cuenta de YouTube Music mediante sus APIs oficiales.
         </p>
 
         <h2>1. Datos que trata la aplicación</h2>
@@ -36,35 +36,54 @@
           SyncMusic <strong>no recopila, almacena ni transmite datos a servidores propios</strong>. Toda la información se procesa exclusivamente en tu dispositivo:
         </p>
         <ul>
-          <li><strong>Credenciales de sesión de Spotify:</strong> tokens de acceso/actualización de OAuth 2.0 PKCE o sesión web iniciada por el usuario, más el nombre visible e identificador de perfil para mostrar la cuenta conectada.</li>
-          <li><strong>Credenciales de sesión de YouTube Music:</strong> cookies de autenticación capturadas al iniciar sesión en el WebView de YouTube Music, necesarias para firmar las solicitudes a YouTube Music desde tu dispositivo.</li>
-          <li><strong>Metadatos musicales temporales:</strong> nombres de listas, títulos de canciones, artistas, álbumes, duración e ISRC leídos en memoria durante la transferencia para emparejar pistas y crear nuevas listas en el servicio de destino.</li>
+          <li><strong>Credenciales de sesión de Spotify:</strong> tokens de acceso y actualización obtenidos mediante <strong>OAuth 2.0 PKCE</strong> oficial (<code>accounts.spotify.com</code>), más el nombre visible e identificador de perfil para mostrar la cuenta conectada.</li>
+          <li><strong>Credenciales de sesión de YouTube / Google:</strong> token de acceso OAuth obtenido mediante <strong>Google Play Services (<code>AuthorizationClient</code>)</strong> con el scope <code>https://www.googleapis.com/auth/youtube</code>, más el nombre e identificador de tu canal de YouTube para mostrar la cuenta conectada.</li>
+          <li><strong>Metadatos musicales temporales:</strong> nombres de listas, títulos de canciones, artistas, álbumes, duración e ISRC procesados en memoria para emparejar pistas, crear nuevas listas en el destino o eliminar las listas que selecciones expresamente.</li>
         </ul>
 
         <h2>2. Almacenamiento y seguridad</h2>
         <ul>
-          <li>Las credenciales locales (<code>SpotifyTokens</code>, estado PKCE y cookies de sesión de YouTube Music) se cifran en reposo mediante <strong>Android Keystore (AES-256-GCM)</strong> antes de guardarse en el almacenamiento privado de la app.</li>
-          <li>Las copias de seguridad en la nube y transferencias entre dispositivos están deshabilitadas y excluidas explícitamente para las preferencias de sesión y datos de WebView (<code>allowBackup="false"</code>, <code>data_extraction_rules.xml</code>, <code>backup_rules.xml</code>).</li>
+          <li>Los tokens OAuth (<code>SpotifyTokens</code>, estado PKCE y <code>YouTubeAuthSession</code>) se cifran en reposo mediante <strong>Android Keystore (AES-256-GCM)</strong> antes de guardarse en el almacenamiento privado de la app.</li>
+          <li>Las copias de seguridad en la nube y transferencias entre dispositivos están deshabilitadas y excluidas explícitamente para las preferencias de sesión (<code>allowBackup="false"</code>, <code>data_extraction_rules.xml</code>, <code>backup_rules.xml</code>).</li>
           <li>Todo el tráfico externo utiliza <strong>HTTPS/TLS</strong> (<code>cleartextTrafficPermitted="false"</code>), permitiendo tráfico local sin cifrar únicamente en <code>127.0.0.1</code> / <code>localhost</code> para el receptor loopback de OAuth PKCE de Spotify.</li>
+          <li>SyncMusic <strong>no utiliza</strong> WebViews embebidos ni captura cookies del navegador.</li>
         </ul>
 
         <h2>3. Terceros, analítica y publicidad</h2>
         <ul>
           <li>SyncMusic <strong>no incluye</strong> SDKs de analítica, seguimiento, publicidad ni reporte de fallos de terceros.</li>
-          <li>Tu dispositivo se comunica directamente con las APIs oficiales/web de <strong>Spotify</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>, <code>open.spotify.com</code>, <code>api-partner.spotify.com</code>) y <strong>YouTube Music / Google</strong> (<code>accounts.google.com</code>, <code>music.youtube.com</code>), sujetas a sus respectivas políticas de privacidad.</li>
+          <li>La app integra <strong>Google Play Services Auth</strong> (<code>com.google.android.gms:play-services-auth</code>) exclusivamente para la autorización OAuth oficial de Google.</li>
+          <li>Tu dispositivo se comunica directamente con la <strong>Spotify Web API oficial</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>) y la <strong>YouTube Data API v3 oficial</strong> (<code>www.googleapis.com/youtube/v3</code>, <code>oauth2.googleapis.com</code>).</li>
+          <li>El uso de los servicios de API de YouTube está sujeto a los <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">Términos de Servicio de YouTube</a> y a la <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Política de Privacidad de Google</a>.</li>
+          <li>SyncMusic no vende ni comparte datos personales con terceros.</li>
         </ul>
 
-        <h2 id="eliminacion-de-datos">4. Eliminación de datos y control del usuario</h2>
+        <h2 id="eliminacion-de-datos">4. Conservación y eliminación de datos</h2>
         <p>SyncMusic no crea cuentas propias. Puedes eliminar todos tus datos locales en cualquier momento:</p>
         <ol>
-          <li>Dentro de la app, pulsa <strong>Desconectar</strong> junto a Spotify y/o YouTube Music para borrar de inmediato los tokens cifrados y las cookies de sesión del dispositivo.</li>
+          <li>Dentro de la app, pulsa <strong>Desconectar</strong> junto a Spotify y/o YouTube Music para borrar de inmediato los tokens cifrados del dispositivo (y solicitar la revocación del token de Google cuando haya conexión).</li>
           <li>También puedes borrar los datos de la aplicación desde <strong>Ajustes de Android → Aplicaciones → SyncMusic → Almacenamiento</strong> o desinstalar la aplicación.</li>
+          <li>Puedes revocar permisos directamente en <a href="https://www.spotify.com/account/apps/" target="_blank" rel="noopener">Spotify</a> y en los <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">permisos de tu cuenta de Google</a>.</li>
         </ol>
         <p>Consulta la guía completa en <a href="data-deletion.html">Eliminación de datos</a>.</p>
 
-        <h2>5. Contacto</h2>
+        <h2>5. Derechos del usuario</h2>
         <p>
-          Para consultas relacionadas con la privacidad o el cumplimiento de esta política:<br>
+          Al procesarse todo en tu dispositivo, tienes control total para acceder, revocar y eliminar tus credenciales en cualquier momento desde la app o desde tus cuentas de Spotify y Google. Para cualquier consulta puedes escribirnos al correo de contacto.
+        </p>
+
+        <h2>6. Menores</h2>
+        <p>
+          SyncMusic no está dirigida a menores de 13 años y no recopila conscientemente datos personales de menores. Su uso requiere cuentas personales en Spotify y/o YouTube Music.
+        </p>
+
+        <h2>7. Cambios en la política</h2>
+        <p>
+          Cualquier modificación a esta política se publicará en esta misma URL indicando la nueva fecha de actualización en la parte superior.
+        </p>
+
+        <h2>8. Contacto</h2>
+        <p>
           Correo: <a href="mailto:gtamayoc@ufpso.edu.co">gtamayoc@ufpso.edu.co</a><br>
           Repositorio: <a href="https://github.com/gtamayoc/SyncMusic" target="_blank" rel="noopener">https://github.com/gtamayoc/SyncMusic</a>
         </p>
@@ -74,7 +93,7 @@
     <section class="card" id="en" lang="en">
       <h1>Privacy Policy — SyncMusic (English)</h1>
       <p>
-        SyncMusic is a <strong>100% on-device (client-first)</strong> Android application designed solely to transfer your playlists (including “Liked Songs”) between your Spotify and YouTube Music accounts.
+        SyncMusic (<code>com.giutaca123.syncmusic</code>) is a <strong>100% on-device (client-first)</strong> Android application designed solely to transfer and manage your playlists (including “Liked Songs”) between your Spotify and YouTube Music accounts using their official APIs.
       </p>
 
       <h2>1. Data processed by the app</h2>
@@ -82,35 +101,54 @@
         SyncMusic <strong>does not collect, store, or transmit personal data to any developer-owned server</strong>. All processing happens strictly on your device:
       </p>
       <ul>
-        <li><strong>Spotify session credentials:</strong> OAuth 2.0 PKCE access/refresh tokens or user-initiated web session credentials, plus display name and profile ID to show the connected account.</li>
-        <li><strong>YouTube Music session credentials:</strong> authentication cookies captured when you sign in inside the YouTube Music WebView, used to sign requests directly from your device.</li>
-        <li><strong>Temporary music metadata:</strong> playlist names, track titles, artists, albums, durations, and ISRC values processed in memory during a transfer to match tracks and create new playlists on the destination service.</li>
+        <li><strong>Spotify session credentials:</strong> official <strong>OAuth 2.0 PKCE</strong> access and refresh tokens (<code>accounts.spotify.com</code>), plus display name and profile ID to show the connected account.</li>
+        <li><strong>YouTube / Google session credentials:</strong> OAuth access token obtained via <strong>Google Play Services (<code>AuthorizationClient</code>)</strong> with scope <code>https://www.googleapis.com/auth/youtube</code>, plus your YouTube channel name and ID to show the connected account.</li>
+        <li><strong>Temporary music metadata:</strong> playlist names, track titles, artists, albums, durations, and ISRC values processed in memory to match tracks, create new playlists on the destination service, or delete playlists you explicitly select.</li>
       </ul>
 
       <h2>2. Storage and security</h2>
       <ul>
-        <li>Local credentials (<code>SpotifyTokens</code>, PKCE state, and YouTube Music session cookies) are encrypted at rest using <strong>Android Keystore (AES-256-GCM)</strong> inside private app storage.</li>
-        <li>Cloud backups and device-to-device transfers are disabled and explicitly exclude session preferences and WebView data (<code>allowBackup="false"</code>, <code>data_extraction_rules.xml</code>, <code>backup_rules.xml</code>).</li>
+        <li>OAuth tokens (<code>SpotifyTokens</code>, PKCE state, and <code>YouTubeAuthSession</code>) are encrypted at rest using <strong>Android Keystore (AES-256-GCM)</strong> inside private app storage.</li>
+        <li>Cloud backups and device-to-device transfers are disabled and explicitly exclude session preferences (<code>allowBackup="false"</code>, <code>data_extraction_rules.xml</code>, <code>backup_rules.xml</code>).</li>
         <li>All external network traffic uses <strong>HTTPS/TLS</strong> (<code>cleartextTrafficPermitted="false"</code>), allowing unencrypted traffic exclusively on local loopback (<code>127.0.0.1</code> / <code>localhost</code>) for Spotify OAuth PKCE callback handling.</li>
+        <li>SyncMusic <strong>does not</strong> use embedded WebViews or scrape browser cookies.</li>
       </ul>
 
       <h2>3. Third parties, analytics, and ads</h2>
       <ul>
         <li>SyncMusic <strong>contains no</strong> analytics, tracking, advertising, or third-party crash-reporting SDKs.</li>
-        <li>Your device communicates directly with <strong>Spotify</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>, <code>open.spotify.com</code>, <code>api-partner.spotify.com</code>) and <strong>YouTube Music / Google</strong> (<code>accounts.google.com</code>, <code>music.youtube.com</code>), governed by their respective privacy policies.</li>
+        <li>The app integrates <strong>Google Play Services Auth</strong> (<code>com.google.android.gms:play-services-auth</code>) strictly for official Google OAuth authorization.</li>
+        <li>Your device communicates directly with the official <strong>Spotify Web API</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>) and the official <strong>YouTube Data API v3</strong> (<code>www.googleapis.com/youtube/v3</code>, <code>oauth2.googleapis.com</code>).</li>
+        <li>Use of YouTube API Services is governed by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a> and the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a>.</li>
+        <li>SyncMusic does not sell or share personal data with third parties.</li>
       </ul>
 
-      <h2 id="data-deletion">4. Data deletion and user control</h2>
+      <h2 id="data-deletion">4. Retention and data deletion</h2>
       <p>SyncMusic does not create user accounts. You can delete all local data at any time:</p>
       <ol>
-        <li>Inside the app, tap <strong>Desconectar</strong> next to Spotify and/or YouTube Music to immediately delete encrypted tokens and session cookies from your device.</li>
+        <li>Inside the app, tap <strong>Desconectar</strong> next to Spotify and/or YouTube Music to immediately delete encrypted tokens from your device (and request Google token revocation when online).</li>
         <li>You may also clear app storage in <strong>Android Settings → Apps → SyncMusic → Storage</strong> or uninstall the app.</li>
+        <li>You can revoke third-party access directly on <a href="https://www.spotify.com/account/apps/" target="_blank" rel="noopener">Spotify</a> and <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google Account permissions</a>.</li>
       </ol>
       <p>See the full guide at <a href="data-deletion.html#en">Data Deletion</a>.</p>
 
-      <h2>5. Contact</h2>
+      <h2>5. User rights</h2>
       <p>
-        For privacy inquiries or compliance questions:<br>
+        Because processing occurs exclusively on your device, you have direct control to access, revoke, and delete your credentials at any time inside the app or from your Spotify and Google accounts. Contact us by email with any questions.
+      </p>
+
+      <h2>6. Children</h2>
+      <p>
+        SyncMusic is not directed at children under 13 and does not knowingly collect personal information from minors. Using the app requires personal Spotify and/or YouTube Music accounts.
+      </p>
+
+      <h2>7. Changes to this policy</h2>
+      <p>
+        Any updates to this policy will be posted at this URL with the updated effective date at the top of the page.
+      </p>
+
+      <h2>8. Contact</h2>
+      <p>
         Email: <a href="mailto:gtamayoc@ufpso.edu.co">gtamayoc@ufpso.edu.co</a><br>
         Repository: <a href="https://github.com/gtamayoc/SyncMusic" target="_blank" rel="noopener">https://github.com/gtamayoc/SyncMusic</a>
       </p>

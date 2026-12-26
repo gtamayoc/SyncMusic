@@ -1,27 +1,41 @@
 # Build & Gradle
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
 .gradle/
 .kotlin/
 build/
 app/build/
 app/release/
+app/debug/
 .cxx/
 .externalNativeBuild/
 captures/
-*.apk
-*.aab
 *.hprof
 *.log
 
-# Local configuration & secrets
+# Local configuration & secrets (NUNCA commitear)
 local.properties
+key.properties
+keystore.properties
+signing.properties
 .env
 .env.*
 !.env.example
 *.jks
 *.keystore
+*.p12
+*.pem
+service-account*.json
+google-services.json
+*.bak
 
 # IDE & OS
 .idea/
 *.iml
+.vscode/
 .DS_Store
 Thumbs.db
+desktop.ini

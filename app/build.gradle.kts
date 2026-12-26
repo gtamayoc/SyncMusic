@@ -37,15 +37,15 @@ val hasReleaseSigning = listOf(
 ).all { it.isNotEmpty() }
 
 android {
-    namespace = "com.syncmusic"
+    namespace = "com.giutaca123.syncmusic"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.syncmusic"
+        applicationId = "com.giutaca123.syncmusic"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
 
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"${escapeBuildConfigString(spotifyClientId)}\"")
         buildConfigField("String", "SPOTIFY_REDIRECT_URI", "\"${escapeBuildConfigString(spotifyRedirectUri)}\"")
@@ -112,7 +112,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.browser)
-    implementation(libs.androidx.webkit)
+    implementation(libs.play.services.auth)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

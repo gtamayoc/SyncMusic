@@ -1,71 +1,49 @@
-# Cumplimiento para Google Play (`app-store-compliance`)
+# Cumplimiento para Google Play — SyncMusic (`1.1.0 (3)`)
 
-Este documento resume la auditoría de **SyncMusic** con [`mjmirza/app-store-compliance`](https://github.com/mjmirza/app-store-compliance), qué se corrigió en el código y qué pasos manuales deben completarse en **Google Play Console** antes de publicar.
+Este documento resume la auditoría de **SyncMusic** (`com.giutaca123.syncmusic`) alineada con `RECURSOS Y APRENDIZAJES` y qué pasos manuales deben completarse en **Google Cloud Console**, **Spotify Developer Dashboard** y **Google Play Console** antes de publicar.
+
+La checklist operativa completa (incluyendo la configuración paso a paso de Google Cloud y Spotify) está en [`../CHECKLIST-LANZAMIENTO.md`](../CHECKLIST-LANZAMIENTO.md).
 
 ## 1. Controles resueltos en código
 
-| Regla / Área | Estado | Implementación en SyncMusic |
+| Área / Gate | Estado | Implementación en SyncMusic |
 |---|---|---|
-| `GOOGLE-TARGET-API` | Cumple | `targetSdk = 36` y `compileSdk = 36` en `app/build.gradle.kts` (mínimo API 36 exigido desde agosto de 2026). |
-| `ANDROID-R8-OPTIMIZATION-MISSING` | Resuelto | `isMinifyEnabled = true`, `isShrinkResources = true` y `app/proguard-rules.pro` activos en `buildTypes.release` (obligatorio en Play desde febrero de 2027). |
-| `BOTH-SECURE-STORAGE` | Resuelto | `AndroidKeyStoreSessionCipher` (AES-256-GCM con Android Keystore) integrado en `SharedPrefsSessionStore` y `AppContainer`, con migración transparente desde texto plano y pruebas en `SessionStoreTest`. |
-| `GOOGLE-MISSING-PRIVACY-POLICY` | Resuelto | `PRIVACY_POLICY.md` en el repositorio + diálogo de política de privacidad accesible desde la barra superior de `MainScreen`. |
-| Red y copias de seguridad (`monitor-security`) | Resuelto | `network_security_config.xml` (`cleartextTrafficPermitted="false"`, excepción exclusiva para loopback `127.0.0.1`/`localhost`), `allowBackup="false"`, `data_extraction_rules.xml` y `backup_rules.xml` excluyendo `syncmusic_sessions.xml` y `app_webview`. |
-| Endurecimiento de WebView | Resuelto | `allowFileAccess = false`, `allowContentAccess = false` y liberación explícita (`onRelease` → `stopLoading()` + `destroy()`) en los WebViews de login. |
-| Accesibilidad (`accessibility-audit`) | Revisado | `PlaylistRow` garantiza altura táctil mínima de `48.dp` (`heightIn(min = 48.dp)`) y los indicadores/iconos de acción tienen `contentDescription` / semántica. |
-| Permisos y SDKs | Cumple | Solo `android.permission.INTERNET`; sin SDKs de analítica, anuncios, ubicación, contactos ni servicios en primer plano. |
+| `applicationId` / `namespace` | Resuelto | `com.giutaca123.syncmusic` (`versionCode = 3`, `versionName = "1.1.0"`) en `app/build.gradle.kts` y paquetes Kotlin unificados. |
+| `targetSdk` / `compileSdk` | Cumple | `targetSdk = 36` y `compileSdk = 36` (Android 16). |
+| Autenticación oficial (sin WebView) | Resuelto | Se eliminaron todos los WebViews, `androidx.webkit`, `CookieManager`, InnerTube (`youtubei`) y Pathfinder. Spotify usa únicamente **OAuth 2.0 PKCE**; YouTube usa **Google Play Services `AuthorizationClient`** + **YouTube Data API v3**. |
+| Páginas de 16 KB y 64 bits | Verificado | Revisado sobre el APK release con `zipalign -c -P 16 -v 4` y alineación ELF `PT_LOAD = 0x4000` (también automatizado en `.github/workflows/release.yml`). |
+| R8 / Optimización release | Cumple | `isMinifyEnabled = true`, `isShrinkResources = true` y `app/proguard-rules.pro` actualizado a `com.giutaca123.syncmusic.**`. |
+| Almacenamiento seguro | Cumple | `AndroidKeyStoreSessionCipher` (AES-256-GCM) cifra `SpotifyTokens`, `PendingPkceAuth` y `YouTubeAuthSession`. |
+| Red y backups | Cumple | `network_security_config.xml` (`cleartextTrafficPermitted="false"`, excepción exclusiva para loopback `127.0.0.1`/`localhost`), `allowBackup="false"`, reglas de extracción excluyendo `syncmusic_sessions.xml`. |
+| Edge-to-edge Android 16 | Resuelto | `enableEdgeToEdge()` en `MainActivity.kt` y `Modifier.navigationBarsPadding()` en el `bottomBar` de `MainScreen.kt`; sin `onBackPressed()` deprecado ni restricciones de orientación. |
+| Privacidad | Resuelto | `PRIVACY_POLICY.md`, `docs/privacy-policy.html`, `docs/data-deletion.html` y diálogo in-app con enlace web alineados con el modelo OAuth oficial y `play-services-auth`. |
+| Permisos y SDKs | Cumple | Solo `android.permission.INTERNET` y `com.google.android.gms:play-services-auth` (para OAuth oficial); sin analítica, publicidad ni Billing. |
+| Pruebas y limpieza | Agregado | Botón **Eliminar** con confirmación para borrar playlists seleccionadas (excluyendo siempre «Canciones que me gustan»). |
 
-### Nota sobre `BOTH-UNSAFE-DEEPLINK` (`syncmusic://spotify-callback`)
+### Nota sobre `syncmusic://spotify-callback`
 
-El escáner estático marca cualquier `android:scheme` personalizado sin `assetlinks.json`. En SyncMusic:
 - El callback OAuth PKCE de Spotify se recibe en un socket loopback IPv4 local (`http://127.0.0.1:43219/callback`) con validación estricta de `Host` y `state` (`SpotifyLoopbackReceiver.kt`).
-- `syncmusic://spotify-callback` **no transporta códigos, tokens ni parámetros OAuth**: solo se utiliza para traer la app de vuelta al primer plano después de recibir la respuesta en loopback, y `MainActivity.handleSpotifyCallbackIntent` descarta cualquier intent con esquema `syncmusic://spotify-callback` sin query.
-- Al ser una app 100 % cliente sin dominio web propio, no aplica `assetlinks.json`.
+- `syncmusic://spotify-callback` **no transporta códigos, tokens ni parámetros OAuth**: solo se utiliza para traer la app de vuelta al primer plano después de recibir la respuesta en loopback, y `MainActivity.handleSpotifyCallbackIntent` descarta cualquier intent sin query.
 
 ---
 
-## 2. Checklist manual en Google Play Console (no verificable por escaneo de código)
+## 2. Pendientes manuales fuera de código
 
-Actualiza `.app-review-readiness.json` cambiando cada `"todo"` a `"pass"` y actualiza `"checked_on"` antes de subir el AAB de producción:
-
-1. **URL pública de Política de Privacidad**
-   - Publicada vía GitHub Pages en [`https://gtamayoc.github.io/SyncMusic/privacy-policy.html`](https://gtamayoc.github.io/SyncMusic/privacy-policy.html) (fuente en `docs/privacy-policy.html` y `PRIVACY_POLICY.md`) y página dedicada de eliminación de datos en [`https://gtamayoc.github.io/SyncMusic/data-deletion.html`](https://gtamayoc.github.io/SyncMusic/data-deletion.html). Configura ambas en **Play Console → Contenido de la app → Política de privacidad / Seguridad de los datos**.
-   - Los textos listos para copiar de la ficha de tienda y las respuestas de *Data Safety* están en [PLAY_STORE_LISTING.md](PLAY_STORE_LISTING.md).
-2. **Formulario de Seguridad de los datos (Data Safety)**
-   - Declara con exactitud que SyncMusic **no recopila ni comparte datos de usuario con terceros ni servidores propios** (procesamiento exclusivamente en el dispositivo; comunicación directa con Spotify y YouTube Music iniciada por el usuario).
-   - Marca que los datos están cifrados en tránsito (HTTPS) y que no se crea cuenta propia de SyncMusic.
-3. **Notas de revisión y cuenta de prueba (`demo_account` / `review_notes`)**
-   - Como el login depende de cuentas externas (Spotify y YouTube Music), incluye instrucciones claras en **Play Console → Acceso a la app** explicando cómo probar la transferencia y proporciona cuentas de prueba activas si el flujo lo exige.
-   - Verifica las políticas de terceros de Spotify y YouTube Music antes de distribuir públicamente en Play Store.
-4. **Prueba de borrado local en dispositivo (`account_deletion_device_test`)**
-   - Comprueba en la build `release` firmada que pulsar **Desconectar** en Spotify y YouTube Music elimina inmediatamente tokens y cookies locales.
-5. **Capturas y ficha de tienda (`screenshots_match_build`)**
-   - Genera capturas reales de la build `1.0.1 (2)` sin placeholders ni menciones a otras plataformas (p. ej. Apple/iOS).
-6. **Requisitos de cuenta y pruebas cerradas (`GOOGLE-12-TESTER-RULE`)**
-   - Si tu cuenta de Play Console es **personal nueva**, requiere prueba cerrada con **al menos 12 testers durante 14 días consecutivos** antes de solicitar acceso a producción.
-   - Completa la verificación de identidad de desarrollador (Android developer verification) y la declaración de estado de comerciante (EEA/UK trader status) si distribuyes en esas regiones.
+1. **Google Cloud Console (YouTube Data API v3)**: crear proyecto, habilitar YouTube Data API v3, configurar pantalla de consentimiento OAuth, añadir *Test users* y registrar credenciales Android con `com.giutaca123.syncmusic` + SHA-1 (debug, upload keystore y Play App Signing). Ver [`../CHECKLIST-LANZAMIENTO.md`](../CHECKLIST-LANZAMIENTO.md).
+2. **Spotify Developer Dashboard**: usar el Client ID con redirect `http://127.0.0.1:43219/callback`. Para pruebas solo el titular (con Premium) + 5 usuarios en *User Management*; para público general se requiere aprobación *Extended Quota / Business*.
+3. **Google Play Console**:
+   - Configurar política de privacidad (`https://gtamayoc.github.io/SyncMusic/privacy-policy.html`) y eliminación de datos (`https://gtamayoc.github.io/SyncMusic/data-deletion.html`).
+   - Completar **Data safety** coherente con `com.google.android.gms:play-services-auth`.
+   - Completar `App access` con instrucciones/cuentas de prueba.
+   - Si la cuenta personal es nueva (post 13-nov-2023): **closed test con ≥ 12 testers durante 14 días continuos**.
+4. **Rediseño visual y assets gráficos (fase final)**: icono 512×512 PNG, feature graphic 1024×500 y capturas reales de la build final.
+5. **Actualizar `.app-review-readiness.json`** cambiando cada `"todo"` a `"pass"` antes de enviar a producción.
 
 ---
 
-## 3. Plazos regulatorios y de Play relevantes (2026–2027)
-
-- **1 enero 2027 (CRITICAL — Global Android):** Verificación obligatoria de desarrollador Android (despliegue global).
-- **1 febrero 2027 (HIGH — Google Play):** Requisitos de calidad técnica de Play Console, incluyendo optimización R8/DEX (**ya cubierto** en `app/build.gradle.kts`).
-- **1 febrero 2027 (CRITICAL — Google Play EEA/UK):** Declaración de estado de comerciante (trader status) en Play Console si distribuyes en el EEE o Reino Unido.
-
----
-
-## 4. Cómo volver a ejecutar la auditoría antes de cada release
-
-```bash
-git clone https://github.com/mjmirza/app-store-compliance ~/repositories/app-store-compliance
-bash ~/repositories/app-store-compliance/agent-os/hooks/app-store-compliance-guard.sh "/ruta/a/SyncMusic"
-python3 ~/repositories/app-store-compliance/scripts/accessibility-audit.py "/ruta/a/SyncMusic"
-python3 ~/repositories/app-store-compliance/scripts/deadline-checker.py --brief
-```
-
-En Windows PowerShell, ejecuta además el quality gate del proyecto:
+## 3. Verificación local antes de cada release
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+.\gradlew.bat assembleRelease
 ```

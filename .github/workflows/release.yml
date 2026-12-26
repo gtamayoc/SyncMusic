@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing Git tag to build and attach APK/AAB (e.g. v1.0.1)"
+        description: "Existing Git tag to build and attach APK/AAB (e.g. v1.1.0)"
         required: true
         type: string
 
@@ -42,6 +42,15 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
+
+      - name: Verify no secrets are tracked in git
+        run: |
+          LEAKS=$(git ls-files | grep -E '\.(jks|keystore|p12|pem)$|(^|/)(key|keystore|signing|local)\.properties$|(^|/)\.env(\.|$)|service-account.*\.json$|google-services\.json$' | grep -vE '\.example$' || true)
+          if [ -n "$LEAKS" ]; then
+            echo "ERROR: Secret files tracked in git:"
+            echo "$LEAKS"
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -89,6 +98,17 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease --stacktrace
+
+      - name: Verify 16 KB page alignment on signed release APK
+        if: steps.signing.outputs.has_signing == 'true'
+        run: |
+          ZIPALIGN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name zipalign | sort -V | tail -n 1)
+          if [ -z "$ZIPALIGN" ]; then
+            echo "ERROR: zipalign not found under ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          echo "Using $ZIPALIGN"
+          "$ZIPALIGN" -c -P 16 -v 4 app/build/outputs/apk/release/app-release.apk | tail -n 15
 
       - name: Run tests, lint, and build debug APK (fallback when unsigned)
         if: steps.signing.outputs.has_signing != 'true'
