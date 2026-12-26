@@ -34,6 +34,11 @@ Registro de cambios, mejoras, correcciones y subidas a Google Play. Formato basa
 - Error `Unable to resolve host "accounts.spotify.com"` al volver de Custom Tabs en Android 15/16 (`APP_BACKGROUND` firewall): `MainViewModel` espera a que `MainActivity` vuelva al primer plano antes de intercambiar el código OAuth y `SpotifyAuthManager` reintenta errores transitorios de pre-conexión (`UnknownHostException` / `ConnectException`) sin reenviar códigos ya recibidos por HTTP.
 - Reporte de errores de Google `AuthorizationClient`: `MainActivity.ytAuthLauncher` ahora extrae `ApiException` de `result.data` incluso cuando `resultCode != RESULT_OK` y muestra el motivo real (p. ej. códigos `8`/`10` por app/SHA-1 no registrados en Google Cloud Console) en lugar de informar siempre «Se canceló la autorización con Google.».
 
+### Verificado en dispositivo (`2026-12-26`, `SM_A217M`)
+- **Spotify OAuth 2.0 PKCE:** validado de extremo a extremo tras corregir la carrera `APP_BACKGROUND`/DNS al volver de Brave Custom Tabs (perfil conectado y listas cargadas).
+- **YouTube Music (`AuthorizationClient` + YouTube Data API v3):** validado de extremo a extremo tras registrar el OAuth Client ID Android (`com.giutaca123.syncmusic` + SHA-1 de debug) en Google Cloud Console y añadir las cuentas en *Audience → Test users* (resolviendo `UNREGISTERED_ON_API_CONSOLE` y el bloqueo de app no verificada en modo *Testing*).
+- **Seguridad:** confirmado que el archivo descargado `client_secret_*.json` no es necesario en el proyecto Android y queda excluido en `.gitignore` y en el chequeo de secretos de CI.
+
 ## [1.0.1] - 2026-12-25 — versionCode 2
 
 ### Agregado

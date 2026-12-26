@@ -8,9 +8,9 @@ Basado en la plantilla de `RECURSOS Y APRENDIZAJES` y complementado con [`docs/G
 
 Sin estos pasos, el botón **Conectar** de YouTube Music no podrá emitir un token OAuth en dispositivos reales:
 
-- [ ] **1. Crear proyecto en Google Cloud Console**: entra a <https://console.cloud.google.com/> y crea un proyecto nuevo (p. ej. `SyncMusic`).
-- [ ] **2. Habilitar YouTube Data API v3**: ve a *APIs & Services → Library*, busca **YouTube Data API v3** y pulsa **Enable**.
-- [ ] **3. Configurar la pantalla de consentimiento OAuth (OAuth consent screen)**:
+- [x] **1. Crear proyecto en Google Cloud Console**: entra a <https://console.cloud.google.com/> y crea un proyecto nuevo (p. ej. `SyncMusic`).
+- [x] **2. Habilitar YouTube Data API v3**: ve a *APIs & Services → Library*, busca **YouTube Data API v3** y pulsa **Enable**.
+- [x] **3. Configurar la pantalla de consentimiento OAuth (OAuth consent screen)**:
   - Tipo de usuario: **External**.
   - Nombre de la app: `SyncMusic`.
   - Correo de soporte y contacto de desarrollador: `gtamayoc@ufpso.edu.co`.
@@ -19,23 +19,24 @@ Sin estos pasos, el botón **Conectar** de YouTube Music no podrá emitir un tok
     - Política de privacidad: `https://gtamayoc.github.io/SyncMusic/privacy-policy.html`
     - Eliminación de datos: `https://gtamayoc.github.io/SyncMusic/data-deletion.html`
   - **Scopes**: añade `https://www.googleapis.com/auth/youtube`.
-  - **Test users**: mientras la app esté en modo *Testing*, agrega tu correo de Google y los correos de tus testers (máx. 100).
-- [ ] **4. Obtener las huellas SHA-1 del APK**:
-  - Debug: ejecuta `.\gradlew.bat signingReport` en PowerShell y copia el `SHA1` de la variante `debug`.
-  - Release (upload keystore): ejecuta `keytool -list -v -keystore <ruta-a-tu-upload.jks> -alias <alias>` y copia el `SHA1`.
-  - Play App Signing (después de crear la app en Play Console): copia también el `SHA1` de *Play Console → Setup → App integrity → App signing key certificate*.
-- [ ] **5. Crear OAuth Client ID de tipo Android**:
+  - **Test users**: mientras la app esté en modo *Testing*, agrega tu correo de Google y los correos de tus testers (máx. 100). En modo *Testing*, los usuarios aprobados verán *«Google no verificó esta app»* y deben pulsar **Continuar**.
+- [x] **4. Obtener las huellas SHA-1 del APK** *(debug verificado; pendientes upload keystore y Play App Signing antes de producción)*:
+  - Debug (verificado): `.\gradlew.bat signingReport` → `SHA1` de la variante `debug`.
+  - Release (upload keystore — pendiente): `keytool -list -v -keystore <ruta-a-tu-upload.jks> -alias <alias>` y copia el `SHA1`.
+  - Play App Signing (pendiente tras crear la app en Play Console): copia también el `SHA1` de *Play Console → Setup → App integrity → App signing key certificate*.
+- [x] **5. Crear OAuth Client ID de tipo Android** *(debug verificado; pendientes credenciales de release/Play App Signing)*:
   - Ve a *APIs & Services → Credentials → Create credentials → OAuth client ID*.
   - Application type: **Android**.
   - Package name: **`com.giutaca123.syncmusic`**.
   - SHA-1 certificate fingerprint: pega la huella correspondiente (crea una credencial Android por cada SHA-1: debug, upload keystore y Play App Signing).
+  - *Nota:* el archivo descargado `client_secret_*.json` **no** es necesario dentro del proyecto Android (`AuthorizationClient` valida el paquete y SHA-1 en los servidores de Google) y está ignorado en `.gitignore` y CI.
 - [ ] **6. Cuota y verificación OAuth (antes de producción pública)**:
   - Cuota estándar gratuita: `10,000` unidades/día (`search.list` = 100, `playlists.insert` / `playlistItems.insert` = 50). Monitorea el uso en *APIs & Services → Dashboard*.
   - El scope `https://www.googleapis.com/auth/youtube` es **sensible**: antes de abrir la app a todo el público (fuera de *Test users*), envía la app a verificación OAuth de Google desde *OAuth consent screen*.
 
 ## 2. Configuración externa obligatoria — Spotify Developer Dashboard (Personal vs Extended Quota / Business)
 
-- [ ] **Crear/actualizar app en <https://developer.spotify.com/dashboard>**:
+- [x] **Crear/actualizar app en <https://developer.spotify.com/dashboard>**:
   - Redirect URI exacta: `http://127.0.0.1:43219/callback` (pulsar **Add** y **Save**).
   - Copiar el **Client ID** a `local.properties` (`SPOTIFY_CLIENT_ID=...`). **No** se usa Client Secret (flujo PKCE).
 - [ ] **Entender los niveles de acceso de Spotify**:
@@ -44,25 +45,25 @@ Sin estos pasos, el botón **Conectar** de YouTube Music no podrá emitir un tok
 
 ## 3. Antes de compilar release
 
-- [ ] `BITACORA.md` actualizada en `[Sin publicar]` y versión/versionCode incrementados (`1.1.0`, `versionCode = 3`).
-- [ ] Sin secretos ni archivos de firma en `git status` ni `git ls-files`: `*.jks`, `*.keystore`, `*.p12`, `*.pem`, `key.properties`, `local.properties`, `.env`, `service-account*.json`, `google-services.json`.
-- [ ] Quality gate local en verde: `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`.
+- [x] `BITACORA.md` actualizada en `[Sin publicar]` y versión/versionCode incrementados (`1.1.0`, `versionCode = 3`).
+- [x] Sin secretos ni archivos de firma en `git status` ni `git ls-files`: `*.jks`, `*.keystore`, `*.p12`, `*.pem`, `key.properties`, `local.properties`, `.env`, `service-account*.json`, `client_secret*.json`, `google-services.json`.
+- [x] Quality gate local en verde: `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`.
 - [ ] Pruebas manuales en dispositivo/emulador API 35/36:
-  - Login oficial de Spotify (OAuth 2.0 PKCE en Custom Tabs).
-  - Login oficial de YouTube Music (Google Play Services `AuthorizationClient`).
-  - Transferencia bidireccional de prueba (`Spotify ↔ YT Music`).
-  - Eliminación de playlists de prueba con diálogo de confirmación (verificando que «Canciones que me gustan» nunca se elimina).
-  - Borrado local inmediato al pulsar **Desconectar**.
-  - Edge-to-edge en Android 16: botón inferior **Transferir** sin solapamiento con la barra de gestos.
+  - [x] Login oficial de Spotify (OAuth 2.0 PKCE en Custom Tabs).
+  - [x] Login oficial de YouTube Music (Google Play Services `AuthorizationClient`).
+  - [ ] Transferencia bidireccional de prueba (`Spotify ↔ YT Music`).
+  - [ ] Eliminación de playlists de prueba con diálogo de confirmación (verificando que «Canciones que me gustan» nunca se elimina).
+  - [ ] Borrado local inmediato al pulsar **Desconectar**.
+  - [ ] Edge-to-edge en Android 16: botón inferior **Transferir** sin solapamiento con la barra de gestos.
 
 ## 4. Configuración Android y build AAB
 
-- [ ] `applicationId` y `namespace` definitivos: `com.giutaca123.syncmusic`.
-- [ ] `targetSdk = 36` y `compileSdk = 36`.
-- [ ] R8 / `isMinifyEnabled = true` y `isShrinkResources = true` activos en release.
+- [x] `applicationId` y `namespace` definitivos: `com.giutaca123.syncmusic`.
+- [x] `targetSdk = 36` y `compileSdk = 36`.
+- [x] R8 / `isMinifyEnabled = true` y `isShrinkResources = true` activos en release.
 - [ ] Keystore de subida guardado **fuera** del repo (con backup en gestor de contraseñas) y `RELEASE_STORE_*` configurado por variables de entorno o `local.properties`.
 - [ ] AAB generado (`.\gradlew.bat bundleRelease`) con **Play App Signing** activo.
-- [ ] Verificación de 16 KB sobre el APK release: `zipalign -c -P 16 -v 4 app\build\outputs\apk\release\app-release.apk` (`exit 0`).
+- [x] Verificación de 16 KB sobre el APK release (sin firmar): `zipalign -c -P 16 -v 4 app\build\outputs\apk\release\app-release-unsigned.apk` (`exit 0`; repetir sobre el APK release firmado final).
 
 ## 5. Play Console — App content
 
