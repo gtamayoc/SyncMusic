@@ -29,6 +29,7 @@ signing.properties
 *.p12
 *.pem
 service-account*.json
+client_secret*.json
 google-services.json
 *.bak
 

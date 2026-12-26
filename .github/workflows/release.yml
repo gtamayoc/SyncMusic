@@ -45,7 +45,7 @@ jobs:
 
       - name: Verify no secrets are tracked in git
         run: |
-          LEAKS=$(git ls-files | grep -E '\.(jks|keystore|p12|pem)$|(^|/)(key|keystore|signing|local)\.properties$|(^|/)\.env(\.|$)|service-account.*\.json$|google-services\.json$' | grep -vE '\.example$' || true)
+          LEAKS=$(git ls-files | grep -E '\.(jks|keystore|p12|pem)$|(^|/)(key|keystore|signing|local)\.properties$|(^|/)\.env(\.|$)|service-account.*\.json$|client_secret.*\.json$|google-services\.json$' | grep -vE '\.example$' || true)
           if [ -n "$LEAKS" ]; then
             echo "ERROR: Secret files tracked in git:"
             echo "$LEAKS"
