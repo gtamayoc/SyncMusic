@@ -1,5 +1,6 @@
 package com.giutaca123.syncmusic.data.ytmusic
 
+import android.util.Log
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
 import com.giutaca123.syncmusic.domain.model.MusicProvider
@@ -33,7 +34,10 @@ class YouTubeMusicApiClient(
     private val authProvider: YouTubeAuthProvider,
     private val httpClient: OkHttpClient,
     private val baseUrl: String = "https://www.googleapis.com/youtube/v3",
-    private val json: Json = Json { ignoreUnknownKeys = true }
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 ) : MusicServiceClient, YouTubeAccountVerifier {
 
     override val provider: MusicProvider = MusicProvider.YOUTUBE_MUSIC
@@ -182,7 +186,7 @@ class YouTubeMusicApiClient(
                 InsertPlaylistItemRequest(
                     snippet = InsertPlaylistItemSnippet(
                         playlistId = created.id,
-                        resourceId = YouTubeResourceId(kind = "youtube#video", videoId = cleanVideoId)
+                        resourceId = InsertPlaylistItemResourceId(kind = "youtube#video", videoId = cleanVideoId)
                     )
                 )
             )
@@ -364,7 +368,13 @@ class YouTubeMusicApiClient(
                     throw IOException("Se alcanzó la cuota diaria de la API de YouTube. Inténtalo más tarde.")
                 }
                 else -> {
-                    throw IOException("YouTube API no pudo completar la solicitud (${result.code}).")
+                    val detail = extractApiErrorDetail(result.body)
+                    val path = runCatching { url.toHttpUrl().encodedPath }.getOrDefault(url.substringBefore('?'))
+                    runCatching {
+                        Log.w(TAG, "YouTube API $method $path failed with HTTP ${result.code}${detail?.let { ": $it" }.orEmpty()}")
+                    }
+                    val suffix = detail?.let { ": ${it.trimEnd('.')}" }.orEmpty()
+                    throw IOException("YouTube API no pudo completar la solicitud (${result.code})$suffix.")
                 }
             }
         }
@@ -373,6 +383,27 @@ class YouTubeMusicApiClient(
     private fun isQuotaError(body: String): Boolean =
         body.contains("quotaExceeded", ignoreCase = true) ||
             body.contains("dailyLimitExceeded", ignoreCase = true)
+
+    private fun extractApiErrorDetail(body: String): String? {
+        if (body.isBlank()) return null
+        val error = runCatching { json.decodeFromString<YouTubeErrorEnvelope>(body).error }.getOrNull()
+            ?: return null
+        val reason = error.errors.firstOrNull()?.reason
+            ?.replace(WHITESPACE_REGEX, " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val message = (error.errors.firstOrNull()?.message ?: error.message)
+            ?.replace(WHITESPACE_REGEX, " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(MAX_ERROR_MESSAGE_CHARS)
+        return when {
+            reason != null && message != null -> "$reason — $message"
+            reason != null -> reason
+            message != null -> message
+            else -> null
+        }
+    }
 
     private data class HttpOutcome(
         val code: Int,
@@ -504,13 +535,39 @@ class YouTubeMusicApiClient(
     @Serializable
     private data class InsertPlaylistItemSnippet(
         val playlistId: String,
-        val resourceId: YouTubeResourceId
+        val resourceId: InsertPlaylistItemResourceId
+    )
+
+    @Serializable
+    private data class InsertPlaylistItemResourceId(
+        val kind: String,
+        val videoId: String
+    )
+
+    @Serializable
+    private data class YouTubeErrorEnvelope(
+        val error: YouTubeErrorBody? = null
+    )
+
+    @Serializable
+    private data class YouTubeErrorBody(
+        val message: String? = null,
+        val errors: List<YouTubeErrorDetail> = emptyList()
+    )
+
+    @Serializable
+    private data class YouTubeErrorDetail(
+        val reason: String? = null,
+        val message: String? = null
     )
 
     companion object {
+        private const val TAG = "YouTubeMusicApiClient"
         private const val MUSIC_CATEGORY_ID = "10"
         private const val MAX_RESULTS = 50
         private const val SEARCH_MAX_RESULTS = 5
+        private const val MAX_ERROR_MESSAGE_CHARS = 160
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val ISO_DURATION_REGEX = Regex("^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$")
 

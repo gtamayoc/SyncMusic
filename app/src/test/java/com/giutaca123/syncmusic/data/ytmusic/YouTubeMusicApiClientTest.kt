@@ -7,8 +7,10 @@ import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.model.YouTubeAuthSession
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -227,10 +229,43 @@ class YouTubeMusicApiClientTest {
 
         val itemReq1 = server.takeRequest()
         assertEquals("POST", itemReq1.method)
-        assertTrue(itemReq1.body.readUtf8().contains("\"videoId\":\"v1\""))
+        val itemBody1 = itemReq1.body.readUtf8()
+        assertTrue("Expected resourceId kind in payload: $itemBody1", itemBody1.contains("\"kind\":\"youtube#video\""))
+        assertTrue(itemBody1.contains("\"videoId\":\"v1\""))
 
         val itemReq2 = server.takeRequest()
-        assertTrue(itemReq2.body.readUtf8().contains("\"videoId\":\"v2\""))
+        val itemBody2 = itemReq2.body.readUtf8()
+        assertTrue("Expected resourceId kind in payload: $itemBody2", itemBody2.contains("\"kind\":\"youtube#video\""))
+        assertTrue(itemBody2.contains("\"videoId\":\"v2\""))
+    }
+
+    @Test
+    fun `createPlaylistWithTracks sends required youtube#video resourceId kind`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    request.method == "POST" && path.startsWith("/youtube/v3/playlists") ->
+                        MockResponse().setBody("""{"id":"PL-REGALO"}""")
+                    request.method == "POST" && path.startsWith("/youtube/v3/playlistItems") -> {
+                        val payload = request.body.readUtf8()
+                        if (!payload.contains("\"kind\":\"youtube#video\"")) {
+                            MockResponse()
+                                .setResponseCode(400)
+                                .setBody(
+                                    """{"error":{"code":400,"message":"Invalid resourceId.","errors":[{"reason":"invalidResourceId","message":"Invalid resourceId."}]}}"""
+                                )
+                        } else {
+                            MockResponse().setBody("""{"id":"item-regalo"}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val id = client.createPlaylistWithTracks("Te Regalo", "Transferida con SyncMusic", listOf("v1"))
+        assertEquals("PL-REGALO", id)
     }
 
     @Test
@@ -261,5 +296,31 @@ class YouTubeMusicApiClientTest {
         val err = runCatching { client.listPlaylists() }.exceptionOrNull()
         assertTrue(err is IOException)
         assertTrue(err!!.message.orEmpty().contains("cuota diaria"))
+    }
+
+    @Test
+    fun `surfaces YouTube API error reason and message on 400 and falls back for non-json`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody(
+                    """{"error":{"code":400,"message":"Invalid resourceId.","errors":[{"reason":"invalidResourceId","message":"Invalid resourceId."}]}}"""
+                )
+        )
+        val jsonErr = runCatching { client.listPlaylists() }.exceptionOrNull()
+        assertTrue(jsonErr is IOException)
+        assertEquals(
+            "YouTube API no pudo completar la solicitud (400): invalidResourceId — Invalid resourceId.",
+            jsonErr!!.message
+        )
+
+        server.enqueue(
+            MockResponse().setResponseCode(400).setBody("Bad Request")
+        )
+        val plainErr = runCatching { client.listPlaylists() }.exceptionOrNull()
+        assertTrue(plainErr is IOException)
+        assertEquals(
+            "YouTube API no pudo completar la solicitud (400).",
+            plainErr!!.message
+        )
     }
 }
