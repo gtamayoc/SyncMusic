@@ -55,6 +55,7 @@ class SpotifyAuthManagerTest {
         assertTrue(query.contains("playlist-modify-public"))
         assertTrue(query.contains("playlist-modify-private"))
         assertTrue(query.contains("user-library-read"))
+        assertTrue(query.contains("user-library-modify"))
     }
 
     @Test

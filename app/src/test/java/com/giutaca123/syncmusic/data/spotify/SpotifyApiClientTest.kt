@@ -243,20 +243,72 @@ class SpotifyApiClientTest {
     }
 
     @Test
-    fun `deletePlaylist calls DELETE followers endpoint and rejects Liked Songs`() = runTest {
+    fun `listPlaylists reconciles stale zero trackCount after createPlaylistWithTracks and prefers non-zero total`() = runTest {
+        // createPlaylistWithTracks requests
+        server.enqueue(MockResponse().setBody("""{"id":"pl-new"}"""))
+        server.enqueue(MockResponse().setBody("""{"snapshot_id":"snap-1"}"""))
+        client.createPlaylistWithTracks("Nueva Mix", "Desc", listOf("t1", "t2"))
+        server.takeRequest() // POST /me/playlists
+        server.takeRequest() // POST /playlists/pl-new/items
+
+        // listPlaylists requests: stale items.total = 0 for pl-new, and items.total=0 vs tracks.total=7 for pl-legacy
+        server.enqueue(MockResponse().setBody("""{"total":5}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"items":[
+                    {"id":"pl-new","name":"Nueva Mix","owner":{"id":"user-42"},"items":{"total":0}},
+                    {"id":"pl-legacy","name":"Legacy Mix","owner":{"id":"user-42"},"items":{"total":0},"tracks":{"total":7}}
+                ],"next":null}"""
+            )
+        )
+        server.enqueue(MockResponse().setBody("""{"total":2}"""))
+
+        val playlists = client.listPlaylists()
+        val plNew = playlists.first { it.id == "pl-new" }
+        val plLegacy = playlists.first { it.id == "pl-legacy" }
+        assertEquals(2, plNew.trackCount)
+        assertEquals(7, plLegacy.trackCount)
+
+        server.takeRequest() // GET /me/tracks?limit=1
+        val mePlaylistsReq = server.takeRequest()
+        assertEquals("no-cache", mePlaylistsReq.getHeader("Cache-Control"))
+        val reconcileReq = server.takeRequest()
+        assertEquals("/v1/playlists/pl-new/items?limit=1", reconcileReq.path)
+    }
+
+    @Test
+    fun `deletePlaylist uses DELETE me library with fallback to followers and rejects Liked Songs`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200))
         client.deletePlaylist("pl-delete-1")
         val req = server.takeRequest()
         assertEquals("DELETE", req.method)
-        assertEquals("/v1/playlists/pl-delete-1/followers", req.path)
+        assertEquals("/v1/me/library?uris=spotify%3Aplaylist%3Apl-delete-1", req.path)
 
+        server.enqueue(MockResponse().setResponseCode(502))
         server.enqueue(MockResponse().setResponseCode(204))
         client.deletePlaylist("pl-delete-2")
-        val req2 = server.takeRequest()
-        assertEquals("DELETE", req2.method)
-        assertEquals("/v1/playlists/pl-delete-2/followers", req2.path)
+        val primaryAttempt = server.takeRequest()
+        assertEquals("DELETE", primaryAttempt.method)
+        assertEquals("/v1/me/library?uris=spotify%3Aplaylist%3Apl-delete-2", primaryAttempt.path)
+        val fallbackAttempt = server.takeRequest()
+        assertEquals("DELETE", fallbackAttempt.method)
+        assertEquals("/v1/playlists/pl-delete-2/followers", fallbackAttempt.path)
 
         val failed = runCatching { client.deletePlaylist(LIKED_SONGS_PLAYLIST_ID) }.exceptionOrNull()
         assertTrue(failed is IllegalArgumentException)
+    }
+
+    @Test
+    fun `deletePlaylist surfaces reconnect hint on 403 insufficient client scope`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"status":403,"message":"Insufficient client scope"}}""")
+        )
+        val ex = runCatching { client.deletePlaylist("pl-forbidden") }.exceptionOrNull()
+        assertTrue("Expected non-null exception", ex != null)
+        val msg = ex?.message.orEmpty()
+        assertTrue("Expected permisos hint, got: $msg", msg.contains("permisos", ignoreCase = true))
+        assertTrue("Expected reconnect hint, got: $msg", msg.contains("Desconecta y vuelve a conectar Spotify"))
     }
 }

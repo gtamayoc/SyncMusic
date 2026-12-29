@@ -1,5 +1,6 @@
 package com.giutaca123.syncmusic.data.spotify
 
+import android.util.Log
 import com.giutaca123.syncmusic.domain.model.AuthExpiredException
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
@@ -26,11 +27,53 @@ class SpotifyApiClient(
     private val authProvider: SpotifyAuthProvider,
     private val httpClient: OkHttpClient,
     private val baseUrl: String = "https://api.spotify.com/v1",
+    private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
     private val delayMs: suspend (Long) -> Unit = { delay(it) },
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) : MusicServiceClient {
 
     override val provider: MusicProvider = MusicProvider.SPOTIFY
+
+    private data class RecentCountEntry(
+        val minCount: Int,
+        val expiresAtMs: Long
+    )
+
+    private val recentCountsLock = Any()
+    private val recentTrackCountFloors = mutableMapOf<String, RecentCountEntry>()
+
+    private fun recordRecentMinTrackCount(playlistId: String, minCount: Int) {
+        if (minCount <= 0) return
+        val cleanId = playlistId.removePrefix("spotify:playlist:").trim()
+        if (cleanId.isEmpty()) return
+        val now = clockEpochMs()
+        synchronized(recentCountsLock) {
+            val existing = recentTrackCountFloors[cleanId]?.takeIf { it.expiresAtMs > now }
+            val nextMin = maxOf(existing?.minCount ?: 0, minCount)
+            recentTrackCountFloors[cleanId] = RecentCountEntry(
+                minCount = nextMin,
+                expiresAtMs = now + RECENT_COUNT_TTL_MS
+            )
+        }
+    }
+
+    private fun getRecentCountFloor(playlistId: String): RecentCountEntry? {
+        val now = clockEpochMs()
+        synchronized(recentCountsLock) {
+            val entry = recentTrackCountFloors[playlistId] ?: return null
+            if (entry.expiresAtMs <= now) {
+                recentTrackCountFloors.remove(playlistId)
+                return null
+            }
+            return entry
+        }
+    }
+
+    private fun clearRecentCountFloor(playlistId: String) {
+        synchronized(recentCountsLock) {
+            recentTrackCountFloors.remove(playlistId)
+        }
+    }
 
     override suspend fun listPlaylists(): List<PlaylistSummary> {
         val tokens = authProvider.getValidTokens()
@@ -64,10 +107,25 @@ class SpotifyApiClient(
             val page = json.decodeFromString<SpotifyPlaylistsPage>(body)
             page.items.filterNotNull().forEach { item ->
                 if (item.owner?.id == tokens.userId && item.id.isNotBlank() && item.name.isNotBlank()) {
+                    val rawCount = listOfNotNull(item.items?.total, item.tracks?.total).maxOrNull()
+                    val floor = getRecentCountFloor(item.id)
+                    val resolvedCount = if (floor != null && (rawCount == null || rawCount < floor.minCount)) {
+                        val liveTotal = runCatching {
+                            val totalUrl = "${baseUrl.trimEnd('/')}/playlists/${item.id}/items".toHttpUrl().newBuilder()
+                                .addQueryParameter("limit", "1")
+                                .build()
+                                .toString()
+                            val totalBody = executeJsonRequest(method = "GET", url = totalUrl)
+                            json.decodeFromString<SpotifyTotalOnlyResponse>(totalBody).total
+                        }.getOrNull()
+                        listOfNotNull(rawCount, liveTotal, floor.minCount).maxOrNull()
+                    } else {
+                        rawCount
+                    }
                     result += PlaylistSummary(
                         id = item.id,
                         name = item.name,
-                        trackCount = item.items?.total ?: item.tracks?.total,
+                        trackCount = resolvedCount,
                         isLikedSongs = false
                     )
                 }
@@ -162,7 +220,9 @@ class SpotifyApiClient(
         val createdBody = executeJsonRequest(method = "POST", url = createUrl, jsonBody = createPayload)
         val created = json.decodeFromString<SpotifyCreatedPlaylist>(createdBody)
 
-        addTracksToPlaylist(created.id, trackIds)
+        val cleanIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        addTracksToPlaylist(created.id, cleanIds)
+        recordRecentMinTrackCount(created.id, cleanIds.size)
 
         return created.id
     }
@@ -174,25 +234,41 @@ class SpotifyApiClient(
         require(playlistId != LIKED_SONGS_PLAYLIST_ID) {
             "No se puede actualizar Canciones que me gustan"
         }
+        val cleanPlaylistId = playlistId.removePrefix("spotify:playlist:").trim()
         val cleanIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleanIds.isEmpty()) return
 
         cleanIds.chunked(ADD_TRACKS_BATCH_SIZE).forEach { batch ->
-            val addUrl = "${baseUrl.trimEnd('/')}/playlists/$playlistId/items"
+            val addUrl = "${baseUrl.trimEnd('/')}/playlists/$cleanPlaylistId/items"
             val uris = batch.map { id ->
                 if (id.startsWith("spotify:track:")) id else "spotify:track:$id"
             }
             val addPayload = json.encodeToString(AddSpotifyTracksRequest(uris = uris))
             executeJsonRequest(method = "POST", url = addUrl, jsonBody = addPayload)
         }
+        recordRecentMinTrackCount(cleanPlaylistId, cleanIds.distinct().size)
     }
 
     override suspend fun deletePlaylist(playlistId: String) {
         require(playlistId != LIKED_SONGS_PLAYLIST_ID) {
             "No se puede eliminar Canciones que me gustan"
         }
-        val url = "${baseUrl.trimEnd('/')}/playlists/$playlistId/followers"
-        executeJsonRequest(method = "DELETE", url = url)
+        val cleanId = playlistId.removePrefix("spotify:playlist:").trim()
+        val libraryUrl = "${baseUrl.trimEnd('/')}/me/library".toHttpUrl().newBuilder()
+            .addQueryParameter("uris", "spotify:playlist:$cleanId")
+            .build()
+            .toString()
+        try {
+            executeJsonRequest(method = "DELETE", url = libraryUrl)
+        } catch (ex: SpotifyApiException) {
+            if (ex.statusCode in DELETE_FALLBACK_STATUS_CODES) {
+                val legacyUrl = "${baseUrl.trimEnd('/')}/playlists/$cleanId/followers"
+                executeJsonRequest(method = "DELETE", url = legacyUrl)
+            } else {
+                throw ex
+            }
+        }
+        clearRecentCountFloor(cleanId)
     }
 
     private suspend fun executeSearch(query: String, limit: Int): List<TrackInfo> {
@@ -241,7 +317,7 @@ class SpotifyApiClient(
                 when (method) {
                     "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
                     "DELETE" -> builder.delete()
-                    else -> builder.get()
+                    else -> builder.header("Cache-Control", "no-cache").get()
                 }
 
                 httpClient.newCall(builder.build()).execute().use { response ->
@@ -270,11 +346,53 @@ class SpotifyApiClient(
                     delayMs(retrySeconds * 1000L)
                 }
                 else -> {
-                    throw IOException("Spotify no pudo completar la solicitud (${result.code})")
+                    val detail = extractApiErrorDetail(result.body)
+                    val path = runCatching { url.toHttpUrl().encodedPath }.getOrDefault(url.substringBefore('?'))
+                    runCatching {
+                        Log.w(TAG, "Spotify API $method $path failed with HTTP ${result.code}${detail?.let { ": $it" }.orEmpty()}")
+                    }
+                    if (result.code == 403 && detail?.contains("scope", ignoreCase = true) == true) {
+                        throw SpotifyApiException(
+                            403,
+                            "Faltan permisos en Spotify para esta acción (403). Desconecta y vuelve a conectar Spotify para actualizarlos."
+                        )
+                    }
+                    val suffix = detail?.let { ": ${it.trimEnd('.')}" }.orEmpty()
+                    throw SpotifyApiException(
+                        result.code,
+                        "Spotify no pudo completar la solicitud (${result.code})$suffix."
+                    )
                 }
             }
         }
     }
+
+    private fun extractApiErrorDetail(body: String): String? {
+        if (body.isBlank()) return null
+        return runCatching {
+            json.decodeFromString<SpotifyErrorEnvelope>(body).error?.message
+                ?.replace(WHITESPACE_REGEX, " ")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.take(MAX_ERROR_MESSAGE_CHARS)
+        }.getOrNull()
+    }
+
+    private class SpotifyApiException(
+        val statusCode: Int,
+        message: String
+    ) : IOException(message)
+
+    @Serializable
+    private data class SpotifyErrorEnvelope(
+        val error: SpotifyErrorBody? = null
+    )
+
+    @Serializable
+    private data class SpotifyErrorBody(
+        val status: Int? = null,
+        val message: String? = null
+    )
 
     private data class HttpOutcome(
         val code: Int,
@@ -378,8 +496,13 @@ class SpotifyApiClient(
     )
 
     companion object {
+        private const val TAG = "SpotifyApiClient"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val ADD_TRACKS_BATCH_SIZE = 100
         private const val MAX_RATE_LIMIT_RETRIES = 3
+        private const val RECENT_COUNT_TTL_MS = 10 * 60_000L
+        private const val MAX_ERROR_MESSAGE_CHARS = 160
+        private val DELETE_FALLBACK_STATUS_CODES = setOf(404, 405, 501, 502)
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

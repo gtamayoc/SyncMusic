@@ -273,6 +273,6 @@ class SpotifyAuthManager(
 
     companion object {
         const val SCOPES =
-            "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-library-read"
+            "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-library-read user-library-modify"
     }
 }
