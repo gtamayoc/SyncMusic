@@ -1,10 +1,12 @@
 package com.giutaca123.syncmusic.data.ytmusic
 
 import android.util.Log
+import com.giutaca123.syncmusic.domain.model.AuthExpiredException
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
+import com.giutaca123.syncmusic.domain.model.QuotaExceededException
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.repository.MusicServiceClient
 import com.giutaca123.syncmusic.domain.transfer.TrackMatcher
@@ -41,6 +43,12 @@ class YouTubeMusicApiClient(
 ) : MusicServiceClient, YouTubeAccountVerifier {
 
     override val provider: MusicProvider = MusicProvider.YOUTUBE_MUSIC
+
+    private val searchCacheLock = Any()
+    private val searchCache = object : LinkedHashMap<String, List<TrackInfo>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TrackInfo>>?): Boolean =
+            size > MAX_SEARCH_CACHE_ENTRIES
+    }
 
     override suspend fun fetchAccountInfo(accessToken: String): YouTubeChannelInfo {
         val url = "${baseUrl.trimEnd('/')}/channels".toHttpUrl().newBuilder()
@@ -120,10 +128,15 @@ class YouTubeMusicApiClient(
     override suspend fun searchCandidates(track: TrackInfo): List<TrackInfo> {
         val cleanTitle = TrackMatcher.normalizeText(track.title).ifBlank { track.title.trim() }
         val primaryArtist = track.artists.firstOrNull()?.let {
-            TrackMatcher.normalizeText(it).ifBlank { it.trim() }
+            TrackMatcher.normalizeArtist(it).ifBlank { it.trim() }
         }.orEmpty()
         val query = listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
         if (query.isBlank()) return emptyList()
+
+        val cacheKey = query.lowercase().trim()
+        synchronized(searchCacheLock) {
+            searchCache[cacheKey]?.let { return it }
+        }
 
         val url = "${baseUrl.trimEnd('/')}/search".toHttpUrl().newBuilder()
             .addQueryParameter("part", "snippet")
@@ -136,7 +149,7 @@ class YouTubeMusicApiClient(
 
         val body = executeJsonRequest(method = "GET", url = url)
         val response = json.decodeFromString<YouTubeSearchResponse>(body)
-        return response.items.mapNotNull { item ->
+        val candidates = response.items.mapNotNull { item ->
             val videoId = item.id?.videoId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val snippet = item.snippet ?: return@mapNotNull null
             val title = decodeHtmlEntities(snippet.title.orEmpty()).trim().takeIf { it.isNotBlank() }
@@ -148,6 +161,10 @@ class YouTubeMusicApiClient(
                 artists = if (artist.isNotBlank()) listOf(artist) else emptyList()
             )
         }
+        synchronized(searchCacheLock) {
+            searchCache[cacheKey] = candidates
+        }
+        return candidates
     }
 
     override suspend fun createPlaylistWithTracks(
@@ -362,10 +379,10 @@ class YouTubeMusicApiClient(
                     forceRefresh = true
                 }
                 result.code == 401 -> {
-                    throw IOException("La sesión de YouTube Music expiró. Vuelve a conectar tu cuenta.")
+                    throw AuthExpiredException("La sesión de YouTube Music expiró. Vuelve a conectar tu cuenta.")
                 }
                 result.code == 403 && isQuotaError(result.body) -> {
-                    throw IOException("Se alcanzó la cuota diaria de la API de YouTube. Inténtalo más tarde.")
+                    throw QuotaExceededException("Se alcanzó la cuota diaria de la API de YouTube. Inténtalo más tarde.")
                 }
                 else -> {
                     val detail = extractApiErrorDetail(result.body)
@@ -565,7 +582,8 @@ class YouTubeMusicApiClient(
         private const val TAG = "YouTubeMusicApiClient"
         private const val MUSIC_CATEGORY_ID = "10"
         private const val MAX_RESULTS = 50
-        private const val SEARCH_MAX_RESULTS = 5
+        private const val SEARCH_MAX_RESULTS = 10
+        private const val MAX_SEARCH_CACHE_ENTRIES = 500
         private const val MAX_ERROR_MESSAGE_CHARS = 160
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

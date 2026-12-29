@@ -1,5 +1,6 @@
 package com.giutaca123.syncmusic.data.spotify
 
+import com.giutaca123.syncmusic.domain.model.AuthExpiredException
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
 import com.giutaca123.syncmusic.domain.model.MusicProvider
@@ -122,10 +123,18 @@ class SpotifyApiClient(
             if (isrcHits.isNotEmpty()) return isrcHits
         }
 
-        val cleanTitle = TrackMatcher.normalizeText(track.title).ifBlank { track.title.trim() }
+        val rawCleanTitle = TrackMatcher.normalizeText(track.title).ifBlank { track.title.trim() }
         val primaryArtist = track.artists.firstOrNull()?.let {
-            TrackMatcher.normalizeText(it).ifBlank { it.trim() }
+            TrackMatcher.normalizeArtist(it).ifBlank { it.trim() }
         }.orEmpty()
+        val cleanTitle = if (primaryArtist.isNotBlank()) {
+            rawCleanTitle
+                .replace(Regex("^${Regex.escape(primaryArtist)}\\s+"), "")
+                .trim()
+                .ifBlank { rawCleanTitle }
+        } else {
+            rawCleanTitle
+        }
 
         if (cleanTitle.isNotBlank() && primaryArtist.isNotBlank()) {
             val structured = executeSearch(query = "track:$cleanTitle artist:$primaryArtist", limit = 10)
@@ -236,6 +245,9 @@ class SpotifyApiClient(
                 result.code == 401 && !refreshedOnce -> {
                     refreshedOnce = true
                     forceRefresh = true
+                }
+                result.code == 401 -> {
+                    throw AuthExpiredException("La sesión de Spotify expiró. Vuelve a conectar tu cuenta.")
                 }
                 result.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES &&
                     !result.body.contains("QUOTA_EXCEEDED") -> {

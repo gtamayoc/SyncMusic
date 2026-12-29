@@ -1,10 +1,12 @@
 package com.giutaca123.syncmusic.domain.transfer
 
+import android.util.Log
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
 import com.giutaca123.syncmusic.domain.model.PlaylistTransferOutcome
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.model.TransferDirection
+import com.giutaca123.syncmusic.domain.model.TransferFatalException
 import com.giutaca123.syncmusic.domain.model.TransferProgress
 import com.giutaca123.syncmusic.domain.model.TransferReport
 import com.giutaca123.syncmusic.domain.repository.MusicServiceClient
@@ -29,6 +31,7 @@ class PlaylistTransferService(
         val sourceClient = clientFor(direction.source)
         val destinationClient = clientFor(direction.destination)
         val outcomes = mutableListOf<PlaylistTransferOutcome>()
+        val resolvedByTrackKey = mutableMapOf<String, String?>()
 
         playlists.forEachIndexed { playlistIndex, playlist ->
             coroutineContext.ensureActive()
@@ -61,8 +64,9 @@ class PlaylistTransferService(
 
             val matchedTrackIds = mutableListOf<String>()
             val unmatchedTracks = mutableListOf<TrackInfo>()
+            var fatalErrorMessage: String? = null
 
-            sourceTracks.forEachIndexed { trackIndex, track ->
+            for ((trackIndex, track) in sourceTracks.withIndex()) {
                 coroutineContext.ensureActive()
                 onProgress(
                     TransferProgress(
@@ -74,20 +78,45 @@ class PlaylistTransferService(
                     )
                 )
 
-                val matched = try {
-                    val candidates = destinationClient.searchCandidates(track)
-                    TrackMatcher.findBestMatch(track, candidates)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    null
+                val trackKey = buildTrackKey(track)
+                val matchedId: String? = if (resolvedByTrackKey.containsKey(trackKey)) {
+                    resolvedByTrackKey[trackKey]
+                } else {
+                    try {
+                        val candidates = destinationClient.searchCandidates(track)
+                        val bestId = TrackMatcher.findBestMatch(track, candidates)?.id
+                        resolvedByTrackKey[trackKey] = bestId
+                        bestId
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (ex: TransferFatalException) {
+                        fatalErrorMessage = ex.message ?: "No se pudo continuar la transferencia."
+                        break
+                    } catch (ex: Exception) {
+                        runCatching {
+                            Log.w(TAG, "Search failed for track '${track.title}': ${ex.javaClass.simpleName}")
+                        }
+                        null
+                    }
                 }
 
-                if (matched != null) {
-                    matchedTrackIds += matched.id
+                if (matchedId != null) {
+                    matchedTrackIds += matchedId
                 } else {
                     unmatchedTracks += track
                 }
+            }
+
+            if (fatalErrorMessage != null) {
+                outcomes += PlaylistTransferOutcome(
+                    playlistName = playlist.name,
+                    destinationPlaylistId = null,
+                    totalTracks = sourceTracks.size,
+                    matchedCount = matchedTrackIds.size,
+                    unmatchedTracks = unmatchedTracks,
+                    errorMessage = fatalErrorMessage
+                )
+                return@forEachIndexed
             }
 
             coroutineContext.ensureActive()
@@ -124,5 +153,17 @@ class PlaylistTransferService(
             direction = direction,
             outcomes = outcomes
         )
+    }
+
+    private fun buildTrackKey(track: TrackInfo): String {
+        val isrc = track.isrc?.trim()?.lowercase()
+        if (!isrc.isNullOrBlank()) return "isrc:$isrc"
+        val title = TrackMatcher.normalizeText(track.title)
+        val artists = track.artists.map(TrackMatcher::normalizeArtist).filter { it.isNotBlank() }.sorted().joinToString("|")
+        return "ta:$title::$artists"
+    }
+
+    companion object {
+        private const val TAG = "PlaylistTransferService"
     }
 }

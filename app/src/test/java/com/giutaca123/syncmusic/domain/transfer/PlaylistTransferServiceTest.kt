@@ -2,6 +2,7 @@ package com.giutaca123.syncmusic.domain.transfer
 
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
+import com.giutaca123.syncmusic.domain.model.QuotaExceededException
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.model.TransferDirection
 import com.giutaca123.syncmusic.domain.model.TransferProgress
@@ -113,5 +114,73 @@ class PlaylistTransferServiceTest {
 
         assertTrue(cancelled)
         assertTrue(spotify.createdPlaylists.isEmpty())
+    }
+
+    @Test
+    fun `aborts playlist search immediately on QuotaExceededException and reports error`() = runTest {
+        val tracks = listOf(
+            TrackInfo(id = "t1", title = "One", artists = listOf("Artist")),
+            TrackInfo(id = "t2", title = "Two", artists = listOf("Artist")),
+            TrackInfo(id = "t3", title = "Three", artists = listOf("Artist"))
+        )
+        var searchCalls = 0
+        val spotify = FakeClient(
+            provider = MusicProvider.SPOTIFY,
+            tracksByPlaylist = mapOf("pl-q" to tracks)
+        )
+        val ytm = FakeClient(
+            provider = MusicProvider.YOUTUBE_MUSIC,
+            searchFn = { track ->
+                searchCalls++
+                if (track.id == "t2") {
+                    throw QuotaExceededException("Se alcanzó la cuota diaria de la API de YouTube.")
+                }
+                listOf(track)
+            }
+        )
+
+        val report = PlaylistTransferService(spotify, ytm).transfer(
+            direction = TransferDirection.SPOTIFY_TO_YTM,
+            playlists = listOf(PlaylistSummary(id = "pl-q", name = "Quota Test"))
+        )
+
+        assertEquals(2, searchCalls)
+        assertTrue(ytm.createdPlaylists.isEmpty())
+        assertEquals("Se alcanzó la cuota diaria de la API de YouTube.", report.outcomes.single().errorMessage)
+        assertEquals(1, report.outcomes.single().matchedCount)
+        assertEquals(0, report.outcomes.single().unmatchedTracks.size)
+    }
+
+    @Test
+    fun `deduplicates identical tracks across multiple playlists within one transfer`() = runTest {
+        val shared = TrackInfo(id = "s1", title = "Blinding Lights", artists = listOf("The Weeknd"), isrc = "USUG11904206")
+        val unique = TrackInfo(id = "s2", title = "Yellow", artists = listOf("Coldplay"), isrc = "GBAYE0000370")
+        var searchCalls = 0
+        val spotify = FakeClient(
+            provider = MusicProvider.SPOTIFY,
+            tracksByPlaylist = mapOf(
+                "pl-1" to listOf(shared, unique),
+                "pl-2" to listOf(shared)
+            )
+        )
+        val ytm = FakeClient(
+            provider = MusicProvider.YOUTUBE_MUSIC,
+            searchFn = { track ->
+                searchCalls++
+                listOf(track)
+            }
+        )
+
+        val report = PlaylistTransferService(spotify, ytm).transfer(
+            direction = TransferDirection.SPOTIFY_TO_YTM,
+            playlists = listOf(
+                PlaylistSummary(id = "pl-1", name = "List 1"),
+                PlaylistSummary(id = "pl-2", name = "List 2")
+            )
+        )
+
+        assertEquals(2, searchCalls)
+        assertEquals(3, report.totalMatchedTracks)
+        assertEquals(0, report.totalUnmatchedTracks)
     }
 }

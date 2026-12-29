@@ -3,6 +3,7 @@ package com.giutaca123.syncmusic.data.ytmusic
 import android.content.Intent
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
+import com.giutaca123.syncmusic.domain.model.QuotaExceededException
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.model.YouTubeAuthSession
 import kotlinx.coroutines.test.runTest
@@ -213,6 +214,31 @@ class YouTubeMusicApiClientTest {
         val req = server.takeRequest()
         assertTrue(req.path!!.contains("videoCategoryId=10"))
         assertTrue(req.path!!.contains("type=video"))
+        assertTrue(req.path!!.contains("maxResults=10"))
+    }
+
+    @Test
+    fun `searchCandidates caches results by normalized query to avoid duplicate quota calls`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "items": [
+                    {
+                      "id": {"videoId": "yt-blinding"},
+                      "snippet": {"title": "The Weeknd - Blinding Lights", "channelTitle": "TheWeekndVEVO"}
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val first = client.searchCandidates(TrackInfo("s1", "Blinding Lights", listOf("The Weeknd")))
+        val second = client.searchCandidates(TrackInfo("s2", "Blinding Lights (Official Audio)", listOf("The Weeknd - Topic")))
+        assertEquals(1, first.size)
+        assertEquals("yt-blinding", second.single().id)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
@@ -295,6 +321,7 @@ class YouTubeMusicApiClientTest {
         )
         val err = runCatching { client.listPlaylists() }.exceptionOrNull()
         assertTrue(err is IOException)
+        assertTrue(err is QuotaExceededException)
         assertTrue(err!!.message.orEmpty().contains("cuota diaria"))
     }
 

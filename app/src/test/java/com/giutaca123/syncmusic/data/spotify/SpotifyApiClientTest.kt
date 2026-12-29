@@ -160,6 +160,32 @@ class SpotifyApiClientTest {
     }
 
     @Test
+    fun `searchCandidates cleans Topic VEVO suffixes and composite YouTube titles`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"tracks":{"items":[{"id":"sp-ml","name":"Música Ligera","artists":[{"name":"Soda Stereo"}],"duration_ms":212000}]}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"tracks":{"items":[{"id":"sp-bl","name":"Blinding Lights","artists":[{"name":"The Weeknd"}],"duration_ms":200000}]}}"""
+            )
+        )
+
+        client.searchCandidates(
+            TrackInfo(id = "yt1", title = "Soda Stereo - Musica Ligera (Official Video)", artists = listOf("Soda Stereo - Topic"))
+        )
+        client.searchCandidates(
+            TrackInfo(id = "yt2", title = "The Weeknd - Blinding Lights (Official Video)", artists = listOf("TheWeekndVEVO"))
+        )
+
+        val firstPath = server.takeRequest().path!!
+        assertTrue("Expected cleaned Soda Stereo query, got: $firstPath", firstPath.contains("track%3Amusica%20ligera%20artist%3Asoda%20stereo"))
+        val secondPath = server.takeRequest().path!!
+        assertTrue("Expected cleaned TheWeeknd query, got: $secondPath", secondPath.contains("track%3Athe%20weeknd%20blinding%20lights%20artist%3Atheweeknd"))
+    }
+
+    @Test
     fun `createPlaylistWithTracks batches tracks by 100 and retries 429`() = runTest {
         server.enqueue(MockResponse().setBody("""{"id":"new-pl-1"}"""))
         server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "2"))
