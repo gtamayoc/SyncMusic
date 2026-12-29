@@ -3,7 +3,7 @@ package com.giutaca123.syncmusic.data.session
 import android.content.SharedPreferences
 import com.giutaca123.syncmusic.domain.model.PendingPkceAuth
 import com.giutaca123.syncmusic.domain.model.SpotifyTokens
-import com.giutaca123.syncmusic.domain.model.YouTubeAuthSession
+import com.giutaca123.syncmusic.domain.model.YouTubeMusicSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,52 +26,61 @@ class SessionStoreTest {
             displayName = "Demo User"
         )
         val pkce = PendingPkceAuth(state = "state-123", codeVerifier = "verifier-456")
-        val ytm = YouTubeAuthSession(
-            accessToken = "yt-oauth-secret-token",
-            expiresAtEpochMs = 1_900_000_000_000L,
-            displayName = "YT Channel",
-            channelId = "UC123"
+        val ytm = YouTubeMusicSession(
+            cookie = "SID=sid1; SAPISID=secret-sapisid",
+            authUser = "1",
+            displayName = "YT Brand Channel",
+            pageId = "1029384756",
+            clientVersion = "1.20260301.01.00"
         )
 
         store.saveSpotifyTokens(tokens)
         store.savePendingPkceAuth(pkce)
-        store.saveYouTubeAuthSession(ytm)
+        store.saveYouTubeMusicSession(ytm)
 
         val rawSpotify = prefs.getString("spotify_tokens", null)
         val rawPkce = prefs.getString("spotify_pending_pkce", null)
-        val rawYtm = prefs.getString("ytm_auth_session", null)
+        val rawYtm = prefs.getString("ytm_session", null)
         assertNotNull(rawSpotify)
         assertNotNull(rawPkce)
         assertNotNull(rawYtm)
         assertFalse(rawSpotify!!.contains("secret-access-token"))
         assertFalse(rawPkce!!.contains("verifier-456"))
-        assertFalse(rawYtm!!.contains("yt-oauth-secret-token"))
+        assertFalse(rawYtm!!.contains("secret-sapisid"))
 
         assertEquals(tokens, store.getSpotifyTokens())
         assertEquals(pkce, store.getPendingPkceAuth())
-        assertEquals(ytm, store.getYouTubeAuthSession())
+        assertEquals(ytm, store.getYouTubeMusicSession())
     }
 
     @Test
-    fun `migrates legacy plaintext session and tolerates corrupt ciphertext`() {
+    fun `migrates legacy plaintext session clears legacy auth key and tolerates corrupt ciphertext`() {
         val prefs = FakeSharedPreferences()
         val cipher = ReversingSessionCipher()
         val store = SharedPrefsSessionStore(prefs = prefs, cipher = cipher)
 
-        prefs.edit().putString(
-            "ytm_auth_session",
-            """{"accessToken":"legacy-token","expiresAtEpochMs":1900000000000,"displayName":"Legacy"}"""
-        ).apply()
+        prefs.edit()
+            .putString(
+                "ytm_session",
+                """{"cookie":"SID=1; SAPISID=abc","authUser":"0","displayName":"Legacy"}"""
+            )
+            .putString("ytm_auth_session", """{"accessToken":"old"}""")
+            .apply()
 
         assertEquals(
-            YouTubeAuthSession(
-                accessToken = "legacy-token",
-                expiresAtEpochMs = 1_900_000_000_000L,
+            YouTubeMusicSession(
+                cookie = "SID=1; SAPISID=abc",
+                authUser = "0",
                 displayName = "Legacy",
-                channelId = null
+                pageId = null,
+                clientVersion = null
             ),
-            store.getYouTubeAuthSession()
+            store.getYouTubeMusicSession()
         )
+
+        store.clearYouTubeMusicSession()
+        assertNull(store.getYouTubeMusicSession())
+        assertNull(prefs.getString("ytm_auth_session", null))
 
         prefs.edit().putString("spotify_tokens", "enc:corrupt").apply()
         assertNull(store.getSpotifyTokens())

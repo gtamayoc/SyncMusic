@@ -23,7 +23,8 @@ import kotlin.coroutines.coroutineContext
 class PlaylistTransferService(
     private val spotifyClient: MusicServiceClient,
     private val youtubeMusicClient: MusicServiceClient,
-    private val trackMatchCache: TrackMatchCache = InMemoryTrackMatchCache()
+    private val trackMatchCache: TrackMatchCache = InMemoryTrackMatchCache(),
+    private val enableDestinationCatalogIndex: Boolean = false
 ) {
     private fun clientFor(provider: MusicProvider): MusicServiceClient = when (provider) {
         MusicProvider.SPOTIFY -> spotifyClient
@@ -47,7 +48,9 @@ class PlaylistTransferService(
         var destinationCatalog: List<TrackInfo> = emptyList()
 
         suspend fun ensureDestinationCatalog(skipPlaylistId: String?): List<TrackInfo> {
-            if (destinationClient.provider != MusicProvider.YOUTUBE_MUSIC) return emptyList()
+            if (!enableDestinationCatalogIndex || destinationClient.provider != MusicProvider.YOUTUBE_MUSIC) {
+                return emptyList()
+            }
             if (destinationCatalogLoaded) return destinationCatalog
             destinationCatalogLoaded = true
 
@@ -401,6 +404,18 @@ class PlaylistTransferService(
                         matchedCount = 0,
                         unmatchedTracks = unmatchedTracks,
                         errorMessage = quotaNoticeMessage ?: "Se alcanzó la cuota diaria de la API de YouTube."
+                    )
+                    return@forEachIndexed
+                }
+
+                if (sourceTracks.isNotEmpty() && uniqueMatchedIds.isEmpty()) {
+                    outcomes += PlaylistTransferOutcome(
+                        playlistName = effectivePlaylistName,
+                        destinationPlaylistId = null,
+                        totalTracks = sourceTracks.size,
+                        matchedCount = 0,
+                        unmatchedTracks = unmatchedTracks,
+                        warningMessage = "No se creó la lista porque no se encontró ninguna canción coincidente."
                     )
                     return@forEachIndexed
                 }

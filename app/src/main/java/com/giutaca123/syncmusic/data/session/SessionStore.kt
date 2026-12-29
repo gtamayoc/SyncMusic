@@ -3,7 +3,7 @@ package com.giutaca123.syncmusic.data.session
 import android.content.SharedPreferences
 import com.giutaca123.syncmusic.domain.model.PendingPkceAuth
 import com.giutaca123.syncmusic.domain.model.SpotifyTokens
-import com.giutaca123.syncmusic.domain.model.YouTubeAuthSession
+import com.giutaca123.syncmusic.domain.model.YouTubeMusicSession
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -16,9 +16,9 @@ interface SessionStore {
     fun savePendingPkceAuth(pending: PendingPkceAuth)
     fun clearPendingPkceAuth()
 
-    fun getYouTubeAuthSession(): YouTubeAuthSession?
-    fun saveYouTubeAuthSession(session: YouTubeAuthSession)
-    fun clearYouTubeAuthSession()
+    fun getYouTubeMusicSession(): YouTubeMusicSession?
+    fun saveYouTubeMusicSession(session: YouTubeMusicSession)
+    fun clearYouTubeMusicSession()
 }
 
 class SharedPrefsSessionStore(
@@ -53,17 +53,20 @@ class SharedPrefsSessionStore(
         prefs.edit().remove(KEY_PENDING_PKCE).apply()
     }
 
-    override fun getYouTubeAuthSession(): YouTubeAuthSession? {
-        val raw = readDecrypted(KEY_YTM_AUTH_SESSION) ?: return null
-        return runCatching { json.decodeFromString<YouTubeAuthSession>(raw) }.getOrNull()
+    override fun getYouTubeMusicSession(): YouTubeMusicSession? {
+        val raw = readDecrypted(KEY_YTM_SESSION) ?: return null
+        return runCatching { json.decodeFromString<YouTubeMusicSession>(raw) }.getOrNull()
     }
 
-    override fun saveYouTubeAuthSession(session: YouTubeAuthSession) {
-        writeEncrypted(KEY_YTM_AUTH_SESSION, json.encodeToString(session))
+    override fun saveYouTubeMusicSession(session: YouTubeMusicSession) {
+        writeEncrypted(KEY_YTM_SESSION, json.encodeToString(session))
     }
 
-    override fun clearYouTubeAuthSession() {
-        prefs.edit().remove(KEY_YTM_AUTH_SESSION).apply()
+    override fun clearYouTubeMusicSession() {
+        prefs.edit()
+            .remove(KEY_YTM_SESSION)
+            .remove(LEGACY_KEY_YTM_AUTH_SESSION)
+            .apply()
     }
 
     private fun writeEncrypted(key: String, plaintext: String) {
@@ -79,14 +82,15 @@ class SharedPrefsSessionStore(
     companion object {
         private const val KEY_SPOTIFY_TOKENS = "spotify_tokens"
         private const val KEY_PENDING_PKCE = "spotify_pending_pkce"
-        private const val KEY_YTM_AUTH_SESSION = "ytm_auth_session"
+        private const val KEY_YTM_SESSION = "ytm_session"
+        private const val LEGACY_KEY_YTM_AUTH_SESSION = "ytm_auth_session"
     }
 }
 
 class InMemorySessionStore : SessionStore {
     private var spotifyTokens: SpotifyTokens? = null
     private var pendingPkce: PendingPkceAuth? = null
-    private var ytmAuthSession: YouTubeAuthSession? = null
+    private var ytmSession: YouTubeMusicSession? = null
 
     override fun getSpotifyTokens(): SpotifyTokens? = spotifyTokens
     override fun saveSpotifyTokens(tokens: SpotifyTokens) {
@@ -106,12 +110,12 @@ class InMemorySessionStore : SessionStore {
         pendingPkce = null
     }
 
-    override fun getYouTubeAuthSession(): YouTubeAuthSession? = ytmAuthSession
-    override fun saveYouTubeAuthSession(session: YouTubeAuthSession) {
-        ytmAuthSession = session
+    override fun getYouTubeMusicSession(): YouTubeMusicSession? = ytmSession
+    override fun saveYouTubeMusicSession(session: YouTubeMusicSession) {
+        ytmSession = session
     }
 
-    override fun clearYouTubeAuthSession() {
-        ytmAuthSession = null
+    override fun clearYouTubeMusicSession() {
+        ytmSession = null
     }
 }

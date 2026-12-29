@@ -1,6 +1,6 @@
 # SyncMusic
 
-Aplicación Android minimalista y **100 % local (client-first)** en **Kotlin + Jetpack Compose** (`com.giutaca123.syncmusic`) para transferir playlists —incluyendo *«Canciones que me gustan»*— entre **Spotify** y **YouTube Music** usando únicamente sus **APIs oficiales**, sin backend propio, WebViews, analítica ni anuncios.
+Aplicación Android minimalista y **100 % local (client-first)** en **Kotlin + Jetpack Compose** (`com.giutaca123.syncmusic`) para transferir playlists —incluyendo *«Canciones que me gustan»*— entre **Spotify** y **YouTube Music** sin backend propio, analítica ni anuncios.
 
 [![Android CI](https://github.com/gtamayoc/SyncMusic/actions/workflows/android-ci.yml/badge.svg)](https://github.com/gtamayoc/SyncMusic/actions/workflows/android-ci.yml)
 [![Release](https://img.shields.io/github/v/release/gtamayoc/SyncMusic?display_name=tag)](https://github.com/gtamayoc/SyncMusic/releases)
@@ -15,18 +15,17 @@ Aplicación Android minimalista y **100 % local (client-first)** en **Kotlin + J
 ## Características
 
 - **Transferencia bidireccional:** `Spotify → YouTube Music` y `YouTube Music → Spotify`.
-- **Incluye «Canciones que me gustan»:** en YouTube Data API v3 se filtran los videos con «Me gusta» de la categoría Música (`categoryId == "10"`).
+- **Incluye «Canciones que me gustan»:** en YouTube Music lee directamente tu biblioteca y tus canciones con «Me gusta» (`VLLM`).
 - **Copias seguras:** crea nuevas playlists en el destino sin borrar ni alterar las originales.
 - **Eliminación de listas de prueba:** botón **Eliminar** con confirmación para quitar playlists seleccionadas (nunca elimina «Canciones que me gustan»).
 - **Resumen transparente:** muestra cuántas canciones se emparejaron y cuáles no se encontraron.
-- **APIs oficiales 100 % en el dispositivo:** Spotify OAuth 2.0 PKCE (`https://api.spotify.com/v1`) y Google Play Services `AuthorizationClient` + **YouTube Data API v3** (`https://www.googleapis.com/youtube/v3`).
+- **100 % en el dispositivo:** Spotify OAuth 2.0 PKCE oficial (`https://api.spotify.com/v1`) y YouTube Music vía InnerTube (`https://music.youtube.com/youtubei/v1`) con inicio de sesión local y soporte de cuentas de marca (*Brand Accounts*), sin límite de cuota diaria de YouTube Data API v3.
 - **Seguridad por defecto:** tokens OAuth cifrados con **Android Keystore (AES-256-GCM)**, copias de seguridad deshabilitadas (`allowBackup="false"`) y tráfico externo solo HTTPS.
 
 ## Requisitos
 
 - **JDK 17**
 - **Android SDK 36** (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`)
-- **Dispositivo/emulador con Google Play Services** (para `AuthorizationClient`)
 - **Android Studio** o el Gradle Wrapper incluido (`gradlew.bat` / `gradlew`)
 
 ## Inicio rápido
@@ -39,8 +38,8 @@ Aplicación Android minimalista y **100 % local (client-first)** en **Kotlin + J
    SPOTIFY_REDIRECT_URI=http://127.0.0.1:43219/callback
    ```
 
-2. **Configura Google Cloud Console (YouTube Data API v3):**
-   Sigue los pasos de la sección 1 en [`CHECKLIST-LANZAMIENTO.md`](CHECKLIST-LANZAMIENTO.md) para habilitar **YouTube Data API v3**, configurar la pantalla de consentimiento OAuth y registrar el OAuth Client ID Android de **`com.giutaca123.syncmusic`** con tu huella SHA-1 (`.\gradlew.bat signingReport`).
+2. **YouTube Music (sin configuración en Google Cloud):**
+   Inicia sesión directamente desde la app, cambia a tu canal o cuenta de marca si aplica y pulsa **«Usar esta cuenta»**. No requiere API key ni tiene límite de cuota diaria.
 
 3. **Ejecuta pruebas, Lint y compila el APK debug:**
    ```powershell
@@ -58,7 +57,7 @@ Aplicación Android minimalista y **100 % local (client-first)** en **Kotlin + J
 - **Eliminación de datos:** [https://gtamayoc.github.io/SyncMusic/data-deletion.html](https://gtamayoc.github.io/SyncMusic/data-deletion.html)
 - **Seguridad y reporte privado de vulnerabilidades:** consulta [`SECURITY.md`](SECURITY.md).
 
-La app únicamente solicita el permiso `android.permission.INTERNET` y utiliza `com.google.android.gms:play-services-auth` exclusivamente para autorización OAuth oficial.
+La app únicamente solicita el permiso `android.permission.INTERNET` y no incluye SDKs de analítica, publicidad ni servidor propio.
 
 ## Preparación para Google Play
 

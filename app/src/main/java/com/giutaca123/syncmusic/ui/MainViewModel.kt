@@ -1,16 +1,14 @@
 package com.giutaca123.syncmusic.ui
 
-import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.giutaca123.syncmusic.data.session.SessionStore
 import com.giutaca123.syncmusic.data.spotify.SpotifyAuthProvider
 import com.giutaca123.syncmusic.data.spotify.SpotifyLoopbackReceiver
-import com.giutaca123.syncmusic.data.ytmusic.GoogleYouTubeAuthManager
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeAccountVerifier
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeAuthProvider
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeAuthRequestResult
+import com.giutaca123.syncmusic.data.ytmusic.SapisidHashGenerator
+import com.giutaca123.syncmusic.data.ytmusic.YouTubeMusicAccountVerifier
+import com.giutaca123.syncmusic.domain.model.YouTubeMusicSession
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
 import com.giutaca123.syncmusic.domain.model.PlaylistTransferMode
@@ -85,6 +83,7 @@ data class SyncMusicUiState(
     val isVerifyingSpotify: Boolean = false,
     val ytMusicAccountName: String? = null,
     val isVerifyingYtMusic: Boolean = false,
+    val showYtMusicLoginDialog: Boolean = false,
     val direction: TransferDirection = TransferDirection.SPOTIFY_TO_YTM,
     val playlists: List<PlaylistSummary> = emptyList(),
     val selectedPlaylistIds: Set<String> = emptySet(),
@@ -135,10 +134,10 @@ class MainViewModel(
     private val sessionStore: SessionStore,
     private val spotifyAuth: SpotifyAuthProvider,
     private val spotifyClient: MusicServiceClient,
-    private val ytMusicAuth: YouTubeAuthProvider,
     private val ytMusicClient: MusicServiceClient,
-    private val ytMusicVerifier: YouTubeAccountVerifier,
+    private val ytMusicVerifier: YouTubeMusicAccountVerifier,
     private val transferService: PlaylistTransferService,
+    private val onClearYtMusicWebCookies: () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
@@ -146,7 +145,7 @@ class MainViewModel(
         return SyncMusicUiState(
             spotifyAccountName = sessionStore.getSpotifyTokens()?.displayName,
             isSpotifyClientConfigured = spotifyAuth.isClientConfigured,
-            ytMusicAccountName = sessionStore.getYouTubeAuthSession()?.displayName
+            ytMusicAccountName = sessionStore.getYouTubeMusicSession()?.displayName
         )
     }
 
@@ -274,47 +273,64 @@ class MainViewModel(
         }
     }
 
-    fun startYtMusicLogin(onNeedsResolution: (IntentSender) -> Unit) {
-        if (_uiState.value.isVerifyingYtMusic) return
-        _uiState.update { it.copy(isVerifyingYtMusic = true, errorMessage = null, statusMessage = null) }
-        viewModelScope.launch(ioDispatcher) {
-            runCatching { ytMusicAuth.requestAuthorization() }
-                .onSuccess { result ->
-                    when (result) {
-                        is YouTubeAuthRequestResult.Authorized -> {
-                            onYtMusicAccessTokenReceived(result.accessToken)
-                        }
-                        is YouTubeAuthRequestResult.NeedsResolution -> {
-                            onNeedsResolution(result.intentSender)
-                        }
-                    }
-                }
-                .onFailure { ex ->
-                    if (ex is CancellationException) throw ex
-                    _uiState.update {
-                        it.copy(
-                            isVerifyingYtMusic = false,
-                            errorMessage = GoogleYouTubeAuthManager.describeAuthorizationFailure(ex)
-                        )
-                    }
-                }
+    fun openYtMusicLogin() {
+        _uiState.update {
+            it.copy(
+                showYtMusicLoginDialog = true,
+                statusMessage = null,
+                errorMessage = null
+            )
         }
     }
 
-    fun onYtMusicAccessTokenReceived(accessToken: String?) {
-        if (accessToken.isNullOrBlank()) {
-            onYtMusicLoginFailed("Google no devolvió un token de acceso válido para YouTube Music.")
+    fun dismissYtMusicLogin() {
+        _uiState.update { it.copy(showYtMusicLoginDialog = false) }
+    }
+
+    fun onYtMusicAuthCaptured(
+        cookie: String,
+        authUser: String = "0",
+        pageId: String? = null,
+        clientVersion: String? = null
+    ) {
+        if (!SapisidHashGenerator.hasAuthCookies(cookie)) {
+            _uiState.update {
+                it.copy(
+                    showYtMusicLoginDialog = false,
+                    isVerifyingYtMusic = false,
+                    errorMessage = "No se detectaron cookies válidas de YouTube Music. Inicia sesión de nuevo."
+                )
+            }
             return
         }
-        _uiState.update { it.copy(isVerifyingYtMusic = true, errorMessage = null, statusMessage = null) }
+        val cleanAuthUser = authUser.trim().ifBlank { "0" }
+        val cleanPageId = pageId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanClientVersion = clientVersion?.trim()?.takeIf { it.isNotEmpty() }
+        _uiState.update {
+            it.copy(
+                showYtMusicLoginDialog = false,
+                isVerifyingYtMusic = true,
+                statusMessage = null,
+                errorMessage = null
+            )
+        }
         viewModelScope.launch(ioDispatcher) {
             runCatching {
-                val channel = ytMusicVerifier.fetchAccountInfo(accessToken)
-                ytMusicAuth.saveAuthorizedSession(
-                    accessToken = accessToken,
-                    displayName = channel.title,
-                    channelId = channel.id
+                val displayName = ytMusicVerifier.fetchAccountName(
+                    cookie = cookie,
+                    authUser = cleanAuthUser,
+                    pageId = cleanPageId,
+                    clientVersion = cleanClientVersion
                 )
+                val session = YouTubeMusicSession(
+                    cookie = cookie,
+                    authUser = cleanAuthUser,
+                    displayName = displayName,
+                    pageId = cleanPageId,
+                    clientVersion = cleanClientVersion
+                )
+                sessionStore.saveYouTubeMusicSession(session)
+                session
             }.onSuccess { session ->
                 _uiState.update {
                     it.copy(
@@ -338,26 +354,17 @@ class MainViewModel(
         }
     }
 
-    fun onYtMusicLoginFailed(message: String?) {
-        _uiState.update {
-            it.copy(
-                isVerifyingYtMusic = false,
-                errorMessage = message
-            )
-        }
-    }
-
     fun disconnectYtMusic() {
         conflictCheckJob?.cancel()
         conflictDeleteJob?.cancel()
-        viewModelScope.launch(ioDispatcher) {
-            ytMusicAuth.disconnect()
-        }
+        sessionStore.clearYouTubeMusicSession()
+        onClearYtMusicWebCookies()
         _uiState.update { state ->
             val clearSourceLists = state.direction.source == MusicProvider.YOUTUBE_MUSIC
             state.copy(
                 ytMusicAccountName = null,
                 isVerifyingYtMusic = false,
+                showYtMusicLoginDialog = false,
                 isCheckingConflicts = false,
                 pendingConflicts = null,
                 statusMessage = null,
@@ -890,10 +897,10 @@ class MainViewModel(
             sessionStore: SessionStore,
             spotifyAuth: SpotifyAuthProvider,
             spotifyClient: MusicServiceClient,
-            ytMusicAuth: YouTubeAuthProvider,
             ytMusicClient: MusicServiceClient,
-            ytMusicVerifier: YouTubeAccountVerifier,
-            transferService: PlaylistTransferService
+            ytMusicVerifier: YouTubeMusicAccountVerifier,
+            transferService: PlaylistTransferService,
+            onClearYtMusicWebCookies: () -> Unit = {}
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -901,10 +908,10 @@ class MainViewModel(
                     sessionStore = sessionStore,
                     spotifyAuth = spotifyAuth,
                     spotifyClient = spotifyClient,
-                    ytMusicAuth = ytMusicAuth,
                     ytMusicClient = ytMusicClient,
                     ytMusicVerifier = ytMusicVerifier,
-                    transferService = transferService
+                    transferService = transferService,
+                    onClearYtMusicWebCookies = onClearYtMusicWebCookies
                 ) as T
             }
         }

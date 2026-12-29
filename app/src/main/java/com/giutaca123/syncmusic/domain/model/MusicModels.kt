@@ -46,18 +46,13 @@ data class PendingPkceAuth(
 )
 
 @Serializable
-data class YouTubeAuthSession(
-    val accessToken: String,
-    val expiresAtEpochMs: Long,
+data class YouTubeMusicSession(
+    val cookie: String,
+    val authUser: String = "0",
     val displayName: String,
-    val channelId: String? = null
-) {
-    fun isExpiringSoon(nowMs: Long): Boolean = expiresAtEpochMs <= nowMs + EXPIRY_BUFFER_MS
-
-    companion object {
-        const val EXPIRY_BUFFER_MS = 60_000L
-    }
-}
+    val pageId: String? = null,
+    val clientVersion: String? = null
+)
 
 data class PlaylistSummary(
     val id: String,

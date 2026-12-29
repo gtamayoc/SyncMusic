@@ -3,10 +3,8 @@ package com.giutaca123.syncmusic.ui
 import android.content.Intent
 import com.giutaca123.syncmusic.data.session.InMemorySessionStore
 import com.giutaca123.syncmusic.data.spotify.SpotifyAuthProvider
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeAccountVerifier
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeAuthProvider
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeAuthRequestResult
-import com.giutaca123.syncmusic.data.ytmusic.YouTubeChannelInfo
+import com.giutaca123.syncmusic.data.ytmusic.YouTubeMusicAccountVerifier
+import com.giutaca123.syncmusic.domain.model.YouTubeMusicSession
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
 import com.giutaca123.syncmusic.domain.model.MusicProvider
@@ -15,7 +13,6 @@ import com.giutaca123.syncmusic.domain.model.PlaylistTransferMode
 import com.giutaca123.syncmusic.domain.model.SpotifyTokens
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.model.TransferDirection
-import com.giutaca123.syncmusic.domain.model.YouTubeAuthSession
 import com.giutaca123.syncmusic.domain.repository.MusicServiceClient
 import com.giutaca123.syncmusic.domain.transfer.PlaylistTransferService
 import kotlinx.coroutines.Dispatchers
@@ -111,34 +108,13 @@ class MainViewModelTest {
         }
     }
 
-    private class StubYouTubeAuth(
-        private val store: InMemorySessionStore,
-        private val result: YouTubeAuthRequestResult = YouTubeAuthRequestResult.Authorized("yt-tok")
-    ) : YouTubeAuthProvider {
-        var disconnected = false
-
-        override suspend fun requestAuthorization(): YouTubeAuthRequestResult = result
-        override fun extractAccessTokenFromIntent(data: Intent?): String? = "yt-tok"
-        override suspend fun saveAuthorizedSession(
-            accessToken: String,
-            displayName: String,
-            channelId: String?
-        ): YouTubeAuthSession {
-            val session = YouTubeAuthSession(accessToken, Long.MAX_VALUE, displayName, channelId)
-            store.saveYouTubeAuthSession(session)
-            return session
-        }
-
-        override suspend fun getValidAccessToken(forceRefresh: Boolean): String = "yt-tok"
-        override suspend fun disconnect() {
-            disconnected = true
-            store.clearYouTubeAuthSession()
-        }
-    }
-
-    private val verifier = object : YouTubeAccountVerifier {
-        override suspend fun fetchAccountInfo(accessToken: String): YouTubeChannelInfo =
-            YouTubeChannelInfo(id = "UC1", title = "Mi Canal YT")
+    private val verifier = object : YouTubeMusicAccountVerifier {
+        override suspend fun fetchAccountName(
+            cookie: String,
+            authUser: String,
+            pageId: String?,
+            clientVersion: String?
+        ): String = if (pageId != null) "Canal Marca YT" else "Mi Canal YT"
     }
 
     @Test
@@ -150,7 +126,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = false),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -163,9 +138,9 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `YouTube direct authorization verifies channel saves session and loads playlists on YTM source`() = runTest(testDispatcher) {
+    fun `YouTube WebView auth verifies channel saves Brand Account session loads playlists and clears cookies on disconnect`() = runTest(testDispatcher) {
         val store = InMemorySessionStore()
-        val ytAuth = StubYouTubeAuth(store)
+        var cookiesCleared = false
         val spotify = StubClient(MusicProvider.SPOTIFY, emptyList())
         val ytm = StubClient(
             MusicProvider.YOUTUBE_MUSIC,
@@ -175,23 +150,36 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = ytAuth,
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
+            onClearYtMusicWebCookies = { cookiesCleared = true },
             ioDispatcher = testDispatcher
         )
 
         vm.setDirection(TransferDirection.YTM_TO_SPOTIFY)
-        vm.startYtMusicLogin { error("Unexpected resolution") }
+        vm.openYtMusicLogin()
+        assertTrue(vm.uiState.value.showYtMusicLoginDialog)
+
+        vm.onYtMusicAuthCaptured(
+            cookie = "SID=sid1; SAPISID=brand_sapisid",
+            authUser = "1",
+            pageId = "1029384756",
+            clientVersion = "1.20260301.01.00"
+        )
         advanceUntilIdle()
 
-        assertEquals("Mi Canal YT", vm.uiState.value.ytMusicAccountName)
+        assertFalse(vm.uiState.value.showYtMusicLoginDialog)
+        assertEquals("Canal Marca YT", vm.uiState.value.ytMusicAccountName)
+        assertEquals("1029384756", store.getYouTubeMusicSession()?.pageId)
+        assertEquals("1", store.getYouTubeMusicSession()?.authUser)
+        assertEquals("1.20260301.01.00", store.getYouTubeMusicSession()?.clientVersion)
         assertEquals(listOf("yt-p1"), vm.uiState.value.playlists.map { it.id })
 
         vm.disconnectYtMusic()
         advanceUntilIdle()
-        assertTrue(ytAuth.disconnected)
+        assertTrue(cookiesCleared)
+        assertNull(store.getYouTubeMusicSession())
         assertNull(vm.uiState.value.ytMusicAccountName)
         assertTrue(vm.uiState.value.playlists.isEmpty())
     }
@@ -215,7 +203,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -240,7 +227,7 @@ class MainViewModelTest {
     fun `switch direction clears previous selection and executes end to end transfer`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -256,7 +243,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -301,7 +287,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = auth,
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -352,7 +337,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = auth,
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -391,7 +375,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = auth,
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -435,7 +418,7 @@ class MainViewModelTest {
     fun `startTransfer detects duplicate name ignoring case and whitespace and resolves UpdateExisting`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val t1 = TrackInfo("t1", "Song One", listOf("Artist"))
         val t2 = TrackInfo("t2", "Song Two", listOf("Artist"))
@@ -456,7 +439,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -497,7 +479,7 @@ class MainViewModelTest {
     fun `resolveCurrentPlaylistConflict supports CreateNew CreateWithName multiple conflicts and cancel`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -518,7 +500,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -554,7 +535,7 @@ class MainViewModelTest {
     fun `startTransfer ignores virtual Liked Songs playlist on destination for conflict detection`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -569,7 +550,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -596,7 +576,7 @@ class MainViewModelTest {
     fun `deleteConflictPlaylists deletes 2 of 3 duplicates leaving 1 then updates the remaining one`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val t1 = TrackInfo("t1", "Song One", listOf("Artist"))
         val t2 = TrackInfo("t2", "Song Two", listOf("Artist"))
@@ -618,7 +598,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -658,7 +637,7 @@ class MainViewModelTest {
     fun `deleteConflictPlaylists deleting all duplicates creates fresh playlist immediately`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -676,7 +655,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -701,7 +679,7 @@ class MainViewModelTest {
     fun `deleteConflictPlaylists deleting all on first conflict advances to second conflict cleanly`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -722,7 +700,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -756,7 +733,7 @@ class MainViewModelTest {
     fun `deleteConflictPlaylists keeps failed playlist and reports error on partial failure`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -774,7 +751,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),
@@ -800,7 +776,7 @@ class MainViewModelTest {
     fun `resolveCurrentPlaylistConflict updates explicitly chosen non-primary duplicate`() = runTest(testDispatcher) {
         val store = InMemorySessionStore().apply {
             saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
-            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+            saveYouTubeMusicSession(YouTubeMusicSession("SID=1; SAPISID=yt", "0", "YT User"))
         }
         val spotify = StubClient(
             MusicProvider.SPOTIFY,
@@ -818,7 +794,6 @@ class MainViewModelTest {
             sessionStore = store,
             spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
             spotifyClient = spotify,
-            ytMusicAuth = StubYouTubeAuth(store),
             ytMusicClient = ytm,
             ytMusicVerifier = verifier,
             transferService = PlaylistTransferService(spotify, ytm),

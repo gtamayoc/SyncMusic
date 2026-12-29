@@ -1,21 +1,17 @@
 package com.giutaca123.syncmusic
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.giutaca123.syncmusic.data.ytmusic.GoogleYouTubeAuthManager
 import com.giutaca123.syncmusic.ui.MainScreen
 import com.giutaca123.syncmusic.ui.MainViewModel
 
@@ -30,35 +26,11 @@ class MainActivity : ComponentActivity() {
             sessionStore = container.sessionStore,
             spotifyAuth = container.spotifyAuthManager,
             spotifyClient = container.spotifyApiClient,
-            ytMusicAuth = container.youTubeAuthManager,
             ytMusicClient = container.youTubeMusicApiClient,
             ytMusicVerifier = container.youTubeMusicApiClient,
-            transferService = container.transferService
+            transferService = container.transferService,
+            onClearYtMusicWebCookies = container::clearYtMusicWebCookies
         )
-    }
-
-    private val ytAuthLauncher = registerForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        val data = result.data
-        if (data != null) {
-            val outcome = runCatching {
-                appContainer.youTubeAuthManager.extractAccessTokenFromIntent(data)
-            }
-            outcome.onSuccess { token ->
-                if (result.resultCode == Activity.RESULT_OK && !token.isNullOrBlank()) {
-                    viewModel.onYtMusicAccessTokenReceived(token)
-                } else {
-                    viewModel.onYtMusicLoginFailed("Se canceló la autorización con Google.")
-                }
-            }.onFailure { ex ->
-                viewModel.onYtMusicLoginFailed(
-                    GoogleYouTubeAuthManager.describeAuthorizationFailure(ex)
-                )
-            }
-        } else {
-            viewModel.onYtMusicLoginFailed("Se canceló la autorización con Google.")
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,14 +51,15 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onDisconnectSpotify = viewModel::disconnectSpotify,
-                        onConnectYtMusic = {
-                            viewModel.startYtMusicLogin { intentSender ->
-                                runOnUiThread {
-                                    ytAuthLauncher.launch(
-                                        IntentSenderRequest.Builder(intentSender).build()
-                                    )
-                                }
-                            }
+                        onConnectYtMusic = viewModel::openYtMusicLogin,
+                        onDismissYtMusicLogin = viewModel::dismissYtMusicLogin,
+                        onYtMusicAuthCaptured = { auth ->
+                            viewModel.onYtMusicAuthCaptured(
+                                cookie = auth.cookie,
+                                authUser = auth.authUser,
+                                pageId = auth.pageId,
+                                clientVersion = auth.clientVersion
+                            )
                         },
                         onDisconnectYtMusic = viewModel::disconnectYtMusic,
                         onSelectDirection = viewModel::setDirection,

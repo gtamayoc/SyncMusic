@@ -37,7 +37,7 @@
         </p>
         <ul>
           <li><strong>Credenciales de sesión de Spotify:</strong> tokens de acceso y actualización obtenidos mediante <strong>OAuth 2.0 PKCE</strong> oficial (<code>accounts.spotify.com</code>), más el nombre visible e identificador de perfil para mostrar la cuenta conectada.</li>
-          <li><strong>Credenciales de sesión de YouTube / Google:</strong> token de acceso OAuth obtenido mediante <strong>Google Play Services (<code>AuthorizationClient</code>)</strong> con el scope <code>https://www.googleapis.com/auth/youtube</code>, más el nombre e identificador de tu canal de YouTube para mostrar la cuenta conectada.</li>
+          <li><strong>Credenciales de sesión de YouTube Music:</strong> cookies de sesión locales obtenidas al iniciar sesión en un WebView integrado (<code>music.youtube.com</code>), más el índice de cuenta, identificador de cuenta de marca (si aplica), versión de cliente y nombre del canal activo para mostrar la cuenta conectada.</li>
           <li><strong>Metadatos musicales temporales:</strong> nombres de listas, títulos de canciones, artistas, álbumes, duración e ISRC procesados en memoria para emparejar pistas, crear nuevas listas en el destino o eliminar las listas que selecciones expresamente.</li>
         </ul>
 
@@ -46,14 +46,13 @@
           <li>Los tokens OAuth (<code>SpotifyTokens</code>, estado PKCE y <code>YouTubeAuthSession</code>) se cifran en reposo mediante <strong>Android Keystore (AES-256-GCM)</strong> antes de guardarse en el almacenamiento privado de la app.</li>
           <li>Las copias de seguridad en la nube y transferencias entre dispositivos están deshabilitadas y excluidas explícitamente para las preferencias de sesión (<code>allowBackup="false"</code>, <code>data_extraction_rules.xml</code>, <code>backup_rules.xml</code>).</li>
           <li>Todo el tráfico externo utiliza <strong>HTTPS/TLS</strong> (<code>cleartextTrafficPermitted="false"</code>), permitiendo tráfico local sin cifrar únicamente en <code>127.0.0.1</code> / <code>localhost</code> para el receptor loopback de OAuth PKCE de Spotify.</li>
-          <li>SyncMusic <strong>no utiliza</strong> WebViews embebidos ni captura cookies del navegador.</li>
+          <li>Las preferencias de sesión y <code>app_webview</code> están excluidas explícitamente de copias de seguridad y transferencias entre dispositivos.</li>
         </ul>
 
         <h2>3. Terceros, analítica y publicidad</h2>
         <ul>
           <li>SyncMusic <strong>no incluye</strong> SDKs de analítica, seguimiento, publicidad ni reporte de fallos de terceros.</li>
-          <li>La app integra <strong>Google Play Services Auth</strong> (<code>com.google.android.gms:play-services-auth</code>) exclusivamente para la autorización OAuth oficial de Google.</li>
-          <li>Tu dispositivo se comunica directamente con la <strong>Spotify Web API oficial</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>) y la <strong>YouTube Data API v3 oficial</strong> (<code>www.googleapis.com/youtube/v3</code>, <code>oauth2.googleapis.com</code>).</li>
+          <li>Tu dispositivo se comunica directamente con la <strong>Spotify Web API oficial</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>) y con <strong>YouTube Music</strong> (<code>music.youtube.com</code>).</li>
           <li>El uso de los servicios de API de YouTube está sujeto a los <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">Términos de Servicio de YouTube</a> y a la <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Política de Privacidad de Google</a>.</li>
           <li>SyncMusic no vende ni comparte datos personales con terceros.</li>
         </ul>
@@ -102,7 +101,7 @@
       </p>
       <ul>
         <li><strong>Spotify session credentials:</strong> official <strong>OAuth 2.0 PKCE</strong> access and refresh tokens (<code>accounts.spotify.com</code>), plus display name and profile ID to show the connected account.</li>
-        <li><strong>YouTube / Google session credentials:</strong> OAuth access token obtained via <strong>Google Play Services (<code>AuthorizationClient</code>)</strong> with scope <code>https://www.googleapis.com/auth/youtube</code>, plus your YouTube channel name and ID to show the connected account.</li>
+        <li><strong>YouTube Music session credentials:</strong> local session cookies obtained by signing in through the integrated WebView (<code>music.youtube.com</code>), plus account index, brand account ID (if applicable), client version, and active channel name to show the connected account.</li>
         <li><strong>Temporary music metadata:</strong> playlist names, track titles, artists, albums, durations, and ISRC values processed in memory to match tracks, create new playlists on the destination service, or delete playlists you explicitly select.</li>
       </ul>
 
@@ -111,14 +110,13 @@
         <li>OAuth tokens (<code>SpotifyTokens</code>, PKCE state, and <code>YouTubeAuthSession</code>) are encrypted at rest using <strong>Android Keystore (AES-256-GCM)</strong> inside private app storage.</li>
         <li>Cloud backups and device-to-device transfers are disabled and explicitly exclude session preferences (<code>allowBackup="false"</code>, <code>data_extraction_rules.xml</code>, <code>backup_rules.xml</code>).</li>
         <li>All external network traffic uses <strong>HTTPS/TLS</strong> (<code>cleartextTrafficPermitted="false"</code>), allowing unencrypted traffic exclusively on local loopback (<code>127.0.0.1</code> / <code>localhost</code>) for Spotify OAuth PKCE callback handling.</li>
-        <li>SyncMusic <strong>does not</strong> use embedded WebViews or scrape browser cookies.</li>
+        <li>Session preferences and <code>app_webview</code> are explicitly excluded from backups and device transfers.</li>
       </ul>
 
       <h2>3. Third parties, analytics, and ads</h2>
       <ul>
         <li>SyncMusic <strong>contains no</strong> analytics, tracking, advertising, or third-party crash-reporting SDKs.</li>
-        <li>The app integrates <strong>Google Play Services Auth</strong> (<code>com.google.android.gms:play-services-auth</code>) strictly for official Google OAuth authorization.</li>
-        <li>Your device communicates directly with the official <strong>Spotify Web API</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>) and the official <strong>YouTube Data API v3</strong> (<code>www.googleapis.com/youtube/v3</code>, <code>oauth2.googleapis.com</code>).</li>
+        <li>Your device communicates directly with the official <strong>Spotify Web API</strong> (<code>accounts.spotify.com</code>, <code>api.spotify.com</code>) and <strong>YouTube Music</strong> (<code>music.youtube.com</code>).</li>
         <li>Use of YouTube API Services is governed by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a> and the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a>.</li>
         <li>SyncMusic does not sell or share personal data with third parties.</li>
       </ul>

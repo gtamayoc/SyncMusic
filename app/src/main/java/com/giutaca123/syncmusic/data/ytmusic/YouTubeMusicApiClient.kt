@@ -1,22 +1,28 @@
 package com.giutaca123.syncmusic.data.ytmusic
 
 import android.util.Log
+import com.giutaca123.syncmusic.data.session.SessionStore
 import com.giutaca123.syncmusic.domain.model.AuthExpiredException
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
-import com.giutaca123.syncmusic.domain.model.QuotaExceededException
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.repository.MusicServiceClient
 import com.giutaca123.syncmusic.domain.transfer.TrackMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -24,25 +30,24 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
-data class YouTubeChannelInfo(
-    val id: String?,
-    val title: String
-)
-
-interface YouTubeAccountVerifier {
-    suspend fun fetchAccountInfo(accessToken: String): YouTubeChannelInfo
+interface YouTubeMusicAccountVerifier {
+    suspend fun fetchAccountName(
+        cookie: String,
+        authUser: String = "0",
+        pageId: String? = null,
+        clientVersion: String? = null
+    ): String
 }
 
 class YouTubeMusicApiClient(
-    private val authProvider: YouTubeAuthProvider,
+    private val sessionStore: SessionStore,
     private val httpClient: OkHttpClient,
-    private val baseUrl: String = "https://www.googleapis.com/youtube/v3",
+    private val baseUrl: String = "https://music.youtube.com/youtubei/v1",
+    private val origin: String = SapisidHashGenerator.DEFAULT_ORIGIN,
+    private val clockSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
     private val delayMs: suspend (Long) -> Unit = { delay(it) },
-    private val json: Json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-) : MusicServiceClient, YouTubeAccountVerifier {
+    private val json: Json = Json { ignoreUnknownKeys = true }
+) : MusicServiceClient, YouTubeMusicAccountVerifier {
 
     override val provider: MusicProvider = MusicProvider.YOUTUBE_MUSIC
 
@@ -52,79 +57,132 @@ class YouTubeMusicApiClient(
             size > MAX_SEARCH_CACHE_ENTRIES
     }
 
-    override suspend fun fetchAccountInfo(accessToken: String): YouTubeChannelInfo {
-        val url = "${baseUrl.trimEnd('/')}/channels".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet")
-            .addQueryParameter("mine", "true")
-            .build()
-            .toString()
-
-        val body = executeJsonRequest(
-            method = "GET",
-            url = url,
-            explicitAccessToken = accessToken
+    override suspend fun fetchAccountName(
+        cookie: String,
+        authUser: String,
+        pageId: String?,
+        clientVersion: String?
+    ): String {
+        val effectiveVersion = clientVersion?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_VERSION
+        val payload = buildJsonObject {
+            put("context", buildClientContext(clientVersion = effectiveVersion, pageId = pageId))
+        }
+        val responseRoot = postInnerTube(
+            endpoint = "/account/account_menu",
+            payload = payload,
+            cookie = cookie,
+            authUser = authUser,
+            pageId = pageId,
+            clientVersion = effectiveVersion
         )
-        val response = json.decodeFromString<YouTubeChannelsResponse>(body)
-        val channel = response.items.firstOrNull()
-        val title = channel?.snippet?.title
-            ?.let(::decodeHtmlEntities)
+
+        val accountHeader = findFirstObjectWithKey(responseRoot, "activeAccountHeaderRenderer")
+            ?.get("activeAccountHeaderRenderer")
+            ?.asObjectOrNull()
+        val accountName = accountHeader
+            ?.get("accountName")
+            ?.let(::extractRunsText)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-            ?: "YouTube Music"
-        return YouTubeChannelInfo(
-            id = channel?.id?.takeIf { it.isNotBlank() },
-            title = title
-        )
+
+        return accountName ?: "YouTube Music"
     }
 
     override suspend fun listPlaylists(): List<PlaylistSummary> {
-        val result = mutableListOf(
-            PlaylistSummary(
-                id = LIKED_SONGS_PLAYLIST_ID,
-                name = LIKED_SONGS_PLAYLIST_NAME,
-                trackCount = null,
-                isLikedSongs = true
-            )
+        val result = linkedMapOf<String, PlaylistSummary>()
+        result[LIKED_SONGS_PLAYLIST_ID] = PlaylistSummary(
+            id = LIKED_SONGS_PLAYLIST_ID,
+            name = LIKED_SONGS_PLAYLIST_NAME,
+            trackCount = null,
+            isLikedSongs = true
         )
 
-        var pageToken: String? = null
-        do {
-            val urlBuilder = "${baseUrl.trimEnd('/')}/playlists".toHttpUrl().newBuilder()
-                .addQueryParameter("part", "snippet,contentDetails")
-                .addQueryParameter("mine", "true")
-                .addQueryParameter("maxResults", MAX_RESULTS.toString())
-            if (!pageToken.isNullOrBlank()) {
-                urlBuilder.addQueryParameter("pageToken", pageToken)
+        val seenContinuations = mutableSetOf<String>()
+        var continuationToken: String? = null
+        var firstRequest = true
+
+        while (firstRequest || continuationToken != null) {
+            val payload = buildJsonObject {
+                put("context", buildSessionContext())
+                if (firstRequest) {
+                    put("browseId", "FEmusic_liked_playlists")
+                } else {
+                    put("continuation", continuationToken!!)
+                }
+            }
+            val queryParams = if (continuationToken != null) {
+                mapOf("continuation" to continuationToken)
+            } else {
+                emptyMap()
             }
 
-            val body = executeJsonRequest(method = "GET", url = urlBuilder.build().toString())
-            val page = json.decodeFromString<YouTubePlaylistsResponse>(body)
-            page.items.forEach { item ->
-                val id = item.id.takeIf { it.isNotBlank() } ?: return@forEach
-                val name = item.snippet?.title
-                    ?.let(::decodeHtmlEntities)
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: return@forEach
-                result += PlaylistSummary(
-                    id = id,
-                    name = name,
-                    trackCount = item.contentDetails?.itemCount,
-                    isLikedSongs = false
-                )
-            }
-            pageToken = page.nextPageToken
-        } while (!pageToken.isNullOrBlank())
+            val root = postInnerTube(
+                endpoint = "/browse",
+                payload = payload,
+                queryParams = queryParams
+            )
+            firstRequest = false
 
-        return result
+            parsePlaylistsFromTree(root).forEach { playlist ->
+                result.putIfAbsent(playlist.id, playlist)
+            }
+
+            val nextToken = findContinuationToken(root)
+            continuationToken = if (nextToken != null && seenContinuations.add(nextToken)) {
+                nextToken
+            } else {
+                null
+            }
+        }
+
+        return result.values.toList()
     }
 
     override suspend fun getPlaylistTracks(playlistId: String): List<TrackInfo> {
-        return if (playlistId == LIKED_SONGS_PLAYLIST_ID) {
-            fetchLikedMusicTracks()
-        } else {
-            fetchRegularPlaylistTracks(playlistId)
+        val browseId = when {
+            playlistId == LIKED_SONGS_PLAYLIST_ID -> "VLLM"
+            playlistId.startsWith("VL") -> playlistId
+            else -> "VL$playlistId"
         }
+
+        val tracks = mutableListOf<TrackInfo>()
+        val seenContinuations = mutableSetOf<String>()
+        var continuationToken: String? = null
+        var firstRequest = true
+
+        while (firstRequest || continuationToken != null) {
+            val payload = buildJsonObject {
+                put("context", buildSessionContext())
+                if (firstRequest) {
+                    put("browseId", browseId)
+                } else {
+                    put("continuation", continuationToken!!)
+                }
+            }
+            val queryParams = if (continuationToken != null) {
+                mapOf("continuation" to continuationToken)
+            } else {
+                emptyMap()
+            }
+
+            val root = postInnerTube(
+                endpoint = "/browse",
+                payload = payload,
+                queryParams = queryParams
+            )
+            firstRequest = false
+
+            tracks += parseTracksFromTree(root)
+
+            val nextToken = findContinuationToken(root)
+            continuationToken = if (nextToken != null && seenContinuations.add(nextToken)) {
+                nextToken
+            } else {
+                null
+            }
+        }
+
+        return tracks
     }
 
     override suspend fun searchCandidates(track: TrackInfo): List<TrackInfo> {
@@ -140,29 +198,14 @@ class YouTubeMusicApiClient(
             searchCache[cacheKey]?.let { return it }
         }
 
-        val url = "${baseUrl.trimEnd('/')}/search".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet")
-            .addQueryParameter("type", "video")
-            .addQueryParameter("videoCategoryId", MUSIC_CATEGORY_ID)
-            .addQueryParameter("maxResults", SEARCH_MAX_RESULTS.toString())
-            .addQueryParameter("q", query)
-            .build()
-            .toString()
-
-        val body = executeJsonRequest(method = "GET", url = url)
-        val response = json.decodeFromString<YouTubeSearchResponse>(body)
-        val candidates = response.items.mapNotNull { item ->
-            val videoId = item.id?.videoId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val snippet = item.snippet ?: return@mapNotNull null
-            val title = decodeHtmlEntities(snippet.title.orEmpty()).trim().takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            val artist = decodeHtmlEntities(snippet.channelTitle.orEmpty()).trim()
-            TrackInfo(
-                id = videoId,
-                title = title,
-                artists = if (artist.isNotBlank()) listOf(artist) else emptyList()
-            )
+        val filtered = executeSearch(query = query, params = SONGS_SEARCH_PARAMS)
+        val candidates = if (filtered.isEmpty() || TrackMatcher.findBestMatch(track, filtered) == null) {
+            val unfiltered = executeSearch(query = query, params = null)
+            (filtered + unfiltered).distinctBy { it.id }
+        } else {
+            filtered.distinctBy { it.id }
         }
+
         synchronized(searchCacheLock) {
             searchCache[cacheKey] = candidates
         }
@@ -174,28 +217,21 @@ class YouTubeMusicApiClient(
         description: String,
         trackIds: List<String>
     ): String {
-        val createUrl = "${baseUrl.trimEnd('/')}/playlists".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet,status")
-            .build()
-            .toString()
+        val createPayload = buildJsonObject {
+            put("context", buildSessionContext())
+            put("title", name)
+            put("description", description)
+            put("privacyStatus", "PRIVATE")
+        }
+        val createRoot = postInnerTube(endpoint = "/playlist/create", payload = createPayload)
+        val rawPlaylistId = createRoot["playlistId"]?.asStringOrNull()
+            ?: throw IOException("YouTube Music no devolvió playlistId al crear la lista")
+        val cleanPlaylistId = rawPlaylistId.removePrefix("VL").trim()
+        require(cleanPlaylistId.isNotBlank()) { "YouTube Music devolvió un playlistId vacío" }
 
-        val createPayload = json.encodeToString(
-            CreatePlaylistRequest(
-                snippet = CreatePlaylistSnippet(title = name, description = description),
-                status = CreatePlaylistStatus(privacyStatus = "private")
-            )
-        )
-        val createdBody = executeJsonRequest(
-            method = "POST",
-            url = createUrl,
-            jsonBody = createPayload
-        )
-        val created = json.decodeFromString<YouTubeCreatedPlaylist>(createdBody)
-        require(created.id.isNotBlank()) { "YouTube no devolvió el identificador de la lista creada." }
+        addTracksToPlaylist(cleanPlaylistId, trackIds)
 
-        addTracksToPlaylist(created.id, trackIds)
-
-        return created.id
+        return cleanPlaylistId
     }
 
     override suspend fun addTracksToPlaylist(
@@ -205,29 +241,33 @@ class YouTubeMusicApiClient(
         require(playlistId != LIKED_SONGS_PLAYLIST_ID) {
             "No se puede actualizar Canciones que me gustan"
         }
+        val cleanPlaylistId = playlistId.removePrefix("VL").trim()
         val cleanIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (cleanIds.isEmpty()) return
 
-        val insertUrl = "${baseUrl.trimEnd('/')}/playlistItems".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet")
-            .build()
-            .toString()
-
-        cleanIds.forEach { videoId ->
-            val itemPayload = json.encodeToString(
-                InsertPlaylistItemRequest(
-                    snippet = InsertPlaylistItemSnippet(
-                        playlistId = playlistId,
-                        resourceId = InsertPlaylistItemResourceId(kind = "youtube#video", videoId = videoId)
-                    )
+        cleanIds.chunked(ADD_VIDEOS_BATCH_SIZE).forEach { batch ->
+            val editPayload = buildJsonObject {
+                put("context", buildSessionContext())
+                put("playlistId", cleanPlaylistId)
+                put(
+                    "actions",
+                    buildJsonArray {
+                        batch.forEach { videoId ->
+                            add(
+                                buildJsonObject {
+                                    put("action", "ACTION_ADD_VIDEO")
+                                    put("addedVideoId", videoId)
+                                    put("dedupeOption", "DEDUPE_OPTION_SKIP")
+                                }
+                            )
+                        }
+                    }
                 )
-            )
-            executeJsonRequest(
-                method = "POST",
-                url = insertUrl,
-                jsonBody = itemPayload,
-                ignoreAlreadyExists = true
-            )
+            }
+            val root = postInnerTube(endpoint = "/browse/edit_playlist", payload = editPayload)
+            if (root["status"]?.asStringOrNull() == "STATUS_FAILED") {
+                throw IOException("YouTube Music no pudo agregar las canciones a la lista.")
+            }
         }
     }
 
@@ -235,226 +275,411 @@ class YouTubeMusicApiClient(
         require(playlistId != LIKED_SONGS_PLAYLIST_ID) {
             "No se puede eliminar Canciones que me gustan"
         }
-        val url = "${baseUrl.trimEnd('/')}/playlists".toHttpUrl().newBuilder()
-            .addQueryParameter("id", playlistId)
-            .build()
-            .toString()
-        executeJsonRequest(method = "DELETE", url = url)
+        val cleanPlaylistId = playlistId.removePrefix("VL").trim()
+        val payload = buildJsonObject {
+            put("context", buildSessionContext())
+            put("playlistId", cleanPlaylistId)
+        }
+        postInnerTube(endpoint = "/playlist/delete", payload = payload)
     }
 
-    private suspend fun fetchLikedMusicTracks(): List<TrackInfo> {
-        val tracks = mutableListOf<TrackInfo>()
-        var pageToken: String? = null
-        do {
-            val urlBuilder = "${baseUrl.trimEnd('/')}/videos".toHttpUrl().newBuilder()
-                .addQueryParameter("part", "snippet,contentDetails")
-                .addQueryParameter("myRating", "like")
-                .addQueryParameter("maxResults", MAX_RESULTS.toString())
-            if (!pageToken.isNullOrBlank()) {
-                urlBuilder.addQueryParameter("pageToken", pageToken)
-            }
-
-            val body = executeJsonRequest(method = "GET", url = urlBuilder.build().toString())
-            val page = json.decodeFromString<YouTubeVideosResponse>(body)
-            page.items.forEach { video ->
-                val snippet = video.snippet ?: return@forEach
-                if (snippet.categoryId != MUSIC_CATEGORY_ID) return@forEach
-                val id = video.id.takeIf { it.isNotBlank() } ?: return@forEach
-                val title = decodeHtmlEntities(snippet.title.orEmpty()).trim().takeIf { it.isNotBlank() }
-                    ?: return@forEach
-                val artist = decodeHtmlEntities(snippet.channelTitle.orEmpty()).trim()
-                tracks += TrackInfo(
-                    id = id,
-                    title = title,
-                    artists = if (artist.isNotBlank()) listOf(artist) else emptyList(),
-                    durationMs = parseIsoDurationMs(video.contentDetails?.duration)
-                )
-            }
-            pageToken = page.nextPageToken
-        } while (!pageToken.isNullOrBlank())
-
-        return tracks
-    }
-
-    private suspend fun fetchRegularPlaylistTracks(playlistId: String): List<TrackInfo> {
-        data class RawPlaylistEntry(
-            val videoId: String,
-            val fallbackTitle: String,
-            val fallbackArtist: String
-        )
-
-        val rawEntries = mutableListOf<RawPlaylistEntry>()
-        var pageToken: String? = null
-        do {
-            val urlBuilder = "${baseUrl.trimEnd('/')}/playlistItems".toHttpUrl().newBuilder()
-                .addQueryParameter("part", "snippet,contentDetails")
-                .addQueryParameter("playlistId", playlistId)
-                .addQueryParameter("maxResults", MAX_RESULTS.toString())
-            if (!pageToken.isNullOrBlank()) {
-                urlBuilder.addQueryParameter("pageToken", pageToken)
-            }
-
-            val body = executeJsonRequest(method = "GET", url = urlBuilder.build().toString())
-            val page = json.decodeFromString<YouTubePlaylistItemsResponse>(body)
-            page.items.forEach { item ->
-                val snippet = item.snippet ?: return@forEach
-                val videoId = item.contentDetails?.videoId
-                    ?: snippet.resourceId?.videoId
-                    ?: return@forEach
-                if (videoId.isBlank()) return@forEach
-                val title = decodeHtmlEntities(snippet.title.orEmpty()).trim()
-                if (title.isBlank() || title == "Deleted video" || title == "Private video") {
-                    return@forEach
-                }
-                val artist = decodeHtmlEntities(
-                    snippet.videoOwnerChannelTitle ?: snippet.channelTitle.orEmpty()
-                ).trim()
-                rawEntries += RawPlaylistEntry(
-                    videoId = videoId,
-                    fallbackTitle = title,
-                    fallbackArtist = artist
-                )
-            }
-            pageToken = page.nextPageToken
-        } while (!pageToken.isNullOrBlank())
-
-        if (rawEntries.isEmpty()) return emptyList()
-
-        val videoDetailsById = mutableMapOf<String, YouTubeVideoDto>()
-        rawEntries.map { it.videoId }.distinct().chunked(MAX_RESULTS).forEach { batchIds ->
-            val url = "${baseUrl.trimEnd('/')}/videos".toHttpUrl().newBuilder()
-                .addQueryParameter("part", "snippet,contentDetails")
-                .addQueryParameter("id", batchIds.joinToString(","))
-                .build()
-                .toString()
-            val body = executeJsonRequest(method = "GET", url = url)
-            val response = json.decodeFromString<YouTubeVideosResponse>(body)
-            response.items.forEach { video ->
-                if (video.id.isNotBlank()) {
-                    videoDetailsById[video.id] = video
-                }
+    private suspend fun executeSearch(query: String, params: String?): List<TrackInfo> {
+        val payload = buildJsonObject {
+            put("context", buildSessionContext())
+            put("query", query)
+            if (params != null) {
+                put("params", params)
             }
         }
+        val root = postInnerTube(endpoint = "/search", payload = payload)
+        return parseTracksFromTree(root)
+    }
 
-        return rawEntries.map { entry ->
-            val details = videoDetailsById[entry.videoId]
-            val title = details?.snippet?.title
-                ?.let(::decodeHtmlEntities)
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: entry.fallbackTitle
-            val artist = details?.snippet?.channelTitle
-                ?.let(::decodeHtmlEntities)
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: entry.fallbackArtist
-            TrackInfo(
-                id = entry.videoId,
-                title = title,
-                artists = if (artist.isNotBlank()) listOf(artist) else emptyList(),
-                durationMs = parseIsoDurationMs(details?.contentDetails?.duration)
+    private fun buildSessionContext(): JsonObject {
+        val session = sessionStore.getYouTubeMusicSession()
+        val version = session?.clientVersion?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_VERSION
+        return buildClientContext(clientVersion = version, pageId = session?.pageId)
+    }
+
+    private fun buildClientContext(
+        clientVersion: String,
+        pageId: String?
+    ): JsonObject = buildJsonObject {
+        put(
+            "client",
+            buildJsonObject {
+                put("clientName", CLIENT_NAME)
+                put("clientVersion", clientVersion)
+                put("hl", "es")
+                put("gl", "US")
+            }
+        )
+        val cleanPageId = pageId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanPageId != null) {
+            put(
+                "user",
+                buildJsonObject {
+                    put("onBehalfOfUser", cleanPageId)
+                }
             )
         }
     }
 
-    private suspend fun executeJsonRequest(
-        method: String,
-        url: String,
-        jsonBody: String? = null,
-        explicitAccessToken: String? = null,
-        ignoreAlreadyExists: Boolean = false
-    ): String {
-        var forceRefresh = false
-        var refreshedOnce = false
-        var rateLimitRetries = 0
+    private suspend fun postInnerTube(
+        endpoint: String,
+        payload: JsonObject,
+        queryParams: Map<String, String> = emptyMap(),
+        cookie: String? = null,
+        authUser: String? = null,
+        pageId: String? = null,
+        clientVersion: String? = null
+    ): JsonObject {
+        val session = if (cookie == null) {
+            sessionStore.getYouTubeMusicSession()
+                ?: throw IllegalStateException("YouTube Music no está conectado")
+        } else {
+            null
+        }
+        val effectiveCookie = cookie ?: session!!.cookie
+        val effectiveAuthUser = (authUser ?: session!!.authUser).ifBlank { "0" }
+        val effectivePageId = (pageId ?: session?.pageId)?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveClientVersion = (clientVersion ?: session?.clientVersion)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_CLIENT_VERSION
+        val authHeader = SapisidHashGenerator.buildAuthorizationHeader(
+            cookieHeader = effectiveCookie,
+            origin = origin,
+            epochSeconds = clockSeconds()
+        )
 
+        val urlBuilder = "${baseUrl.trimEnd('/')}$endpoint".toHttpUrl().newBuilder()
+            .addQueryParameter("prettyPrint", "false")
+        queryParams.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+        val url = urlBuilder.build()
+
+        var rateLimitRetries = 0
         while (true) {
-            val accessToken = explicitAccessToken ?: authProvider.getValidAccessToken(forceRefresh = forceRefresh)
-            forceRefresh = false
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("Authorization", authHeader)
+                .header("Cookie", effectiveCookie)
+                .header("Origin", origin)
+                .header("Referer", "$origin/")
+                .header("X-Origin", origin)
+                .header("X-Goog-AuthUser", effectiveAuthUser)
+                .header("X-Youtube-Client-Name", CLIENT_NAME_ID)
+                .header("X-Youtube-Client-Version", effectiveClientVersion)
+                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                .header("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+            if (effectivePageId != null) {
+                requestBuilder.header("X-Goog-PageId", effectivePageId)
+            }
 
             val result = withContext(Dispatchers.IO) {
-                val builder = Request.Builder()
-                    .url(url)
-                    .header("Authorization", "Bearer $accessToken")
-                    .header("Accept", "application/json")
-
-                when (method) {
-                    "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(JSON_MEDIA_TYPE))
-                    "DELETE" -> builder.delete()
-                    else -> builder.get()
-                }
-
-                httpClient.newCall(builder.build()).execute().use { response ->
+                httpClient.newCall(requestBuilder.build()).execute().use { response ->
                     HttpOutcome(
                         code = response.code,
-                        body = if (response.code == 204) "" else response.body?.string().orEmpty()
+                        body = response.body?.string().orEmpty()
                     )
                 }
             }
 
             when {
-                result.code in 200..299 -> return result.body
-                result.code == 401 && explicitAccessToken == null && !refreshedOnce -> {
-                    refreshedOnce = true
-                    forceRefresh = true
+                result.code in 200..299 -> {
+                    if (result.body.isBlank()) return buildJsonObject {}
+                    return json.parseToJsonElement(result.body).jsonObject
                 }
-                result.code == 401 -> {
+                result.code == 401 || result.code == 403 -> {
                     throw AuthExpiredException("La sesión de YouTube Music expiró. Vuelve a conectar tu cuenta.")
-                }
-                result.code == 409 && ignoreAlreadyExists && isAlreadyExistsError(result.body) -> {
-                    val path = runCatching { url.toHttpUrl().encodedPath }.getOrDefault(url.substringBefore('?'))
-                    runCatching {
-                        Log.w(TAG, "YouTube API $method $path returned 409 alreadyExists; skipping duplicate item")
-                    }
-                    return ""
-                }
-                (result.code == 403 || result.code == 429) && isQuotaError(result.body) -> {
-                    throw QuotaExceededException("Se alcanzó la cuota diaria de la API de YouTube. Inténtalo más tarde.")
                 }
                 result.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES -> {
                     rateLimitRetries++
                     delayMs(TRANSIENT_RATE_LIMIT_DELAY_MS)
                 }
                 else -> {
-                    val detail = extractApiErrorDetail(result.body)
-                    val path = runCatching { url.toHttpUrl().encodedPath }.getOrDefault(url.substringBefore('?'))
+                    val detail = extractErrorMessage(result.body)
                     runCatching {
-                        Log.w(TAG, "YouTube API $method $path failed with HTTP ${result.code}${detail?.let { ": $it" }.orEmpty()}")
+                        Log.w(TAG, "InnerTube $endpoint failed with HTTP ${result.code}${detail?.let { ": $it" }.orEmpty()}")
                     }
                     val suffix = detail?.let { ": ${it.trimEnd('.')}" }.orEmpty()
-                    throw IOException("YouTube API no pudo completar la solicitud (${result.code})$suffix.")
+                    throw IOException("YouTube Music no pudo completar la solicitud (${result.code})$suffix.")
                 }
             }
         }
     }
 
-    private fun isQuotaError(body: String): Boolean =
-        body.contains("quotaExceeded", ignoreCase = true) ||
-            body.contains("dailyLimitExceeded", ignoreCase = true) ||
-            body.contains("quota exceeded", ignoreCase = true)
-
-    private fun isAlreadyExistsError(body: String): Boolean =
-        body.contains("alreadyExists", ignoreCase = true) ||
-            body.contains("already exists", ignoreCase = true)
-
-    private fun extractApiErrorDetail(body: String): String? {
+    private fun extractErrorMessage(body: String): String? {
         if (body.isBlank()) return null
-        val error = runCatching { json.decodeFromString<YouTubeErrorEnvelope>(body).error }.getOrNull()
+        return runCatching {
+            val root = json.parseToJsonElement(body).jsonObject
+            val message = root["error"]?.asObjectOrNull()?.get("message")?.asStringOrNull()
+            message?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_ERROR_MESSAGE_CHARS)
+        }.getOrNull()
+    }
+
+    private fun parsePlaylistsFromTree(root: JsonElement): List<PlaylistSummary> {
+        val playlists = mutableListOf<PlaylistSummary>()
+        collectObjects(root) { obj ->
+            val twoRow = obj["musicTwoRowItemRenderer"]?.asObjectOrNull()
+            if (twoRow != null) {
+                parseTwoRowPlaylist(twoRow)?.let(playlists::add)
+            }
+            val responsive = obj["musicResponsiveListItemRenderer"]?.asObjectOrNull()
+            if (responsive != null) {
+                parseResponsivePlaylist(responsive)?.let(playlists::add)
+            }
+        }
+        return playlists
+    }
+
+    private fun parseTwoRowPlaylist(renderer: JsonObject): PlaylistSummary? {
+        val browseId = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?.get("browseId")
+            ?.asStringOrNull()
             ?: return null
-        val reason = error.errors.firstOrNull()?.reason
-            ?.replace(WHITESPACE_REGEX, " ")
+
+        val normalizedId = normalizePlaylistId(browseId) ?: return null
+        val title = renderer["title"]?.let(::extractRunsText)?.takeIf { it.isNotBlank() } ?: return null
+        val subtitleText = renderer["subtitle"]?.let(::extractRunsText).orEmpty()
+        return PlaylistSummary(
+            id = normalizedId,
+            name = title,
+            trackCount = extractTrackCountFromText(subtitleText),
+            isLikedSongs = false
+        )
+    }
+
+    private fun parseResponsivePlaylist(renderer: JsonObject): PlaylistSummary? {
+        val browseId = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?.get("browseId")
+            ?.asStringOrNull()
+            ?: return null
+
+        val normalizedId = normalizePlaylistId(browseId) ?: return null
+        val columns = renderer["flexColumns"]?.asArrayOrNull() ?: return null
+        val title = columns.getOrNull(0)
+            ?.asObjectOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")
+            ?.asObjectOrNull()
+            ?.get("text")
+            ?.let(::extractRunsText)
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val subtitle = columns.getOrNull(1)
+            ?.asObjectOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")
+            ?.asObjectOrNull()
+            ?.get("text")
+            ?.let(::extractRunsText)
+            .orEmpty()
+        return PlaylistSummary(
+            id = normalizedId,
+            name = title,
+            trackCount = extractTrackCountFromText(subtitle),
+            isLikedSongs = false
+        )
+    }
+
+    private fun normalizePlaylistId(browseId: String): String? {
+        if (browseId in EXCLUDED_PLAYLIST_BROWSE_IDS) return null
+        if (browseId.startsWith("FE") || browseId.startsWith("SP")) return null
+        if (!browseId.startsWith("VL") && !browseId.startsWith("PL")) return null
+        val clean = browseId.removePrefix("VL")
+        if (clean == "LM" || clean == "SE" || clean.isBlank()) return null
+        return clean
+    }
+
+    private fun parseTracksFromTree(root: JsonElement): List<TrackInfo> {
+        val tracks = mutableListOf<TrackInfo>()
+        collectObjects(root) { obj ->
+            val renderer = obj["musicResponsiveListItemRenderer"]?.asObjectOrNull() ?: return@collectObjects
+            parseTrackRenderer(renderer)?.let(tracks::add)
+        }
+        return tracks
+    }
+
+    private fun parseTrackRenderer(renderer: JsonObject): TrackInfo? {
+        val videoId = renderer["playlistItemData"]
+            ?.asObjectOrNull()
+            ?.get("videoId")
+            ?.asStringOrNull()
+            ?: findFirstObjectWithKey(renderer, "watchEndpoint")
+                ?.get("watchEndpoint")
+                ?.asObjectOrNull()
+                ?.get("videoId")
+                ?.asStringOrNull()
+            ?: return null
+
+        val flexColumns = renderer["flexColumns"]?.asArrayOrNull() ?: return null
+        val title = flexColumns.getOrNull(0)
+            ?.asObjectOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")
+            ?.asObjectOrNull()
+            ?.get("text")
+            ?.let(::extractRunsText)
             ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        val message = (error.errors.firstOrNull()?.message ?: error.message)
-            ?.replace(WHITESPACE_REGEX, " ")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.take(MAX_ERROR_MESSAGE_CHARS)
-        return when {
-            reason != null && message != null -> "$reason — $message"
-            reason != null -> reason
-            message != null -> message
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val secondRuns = flexColumns.getOrNull(1)
+            ?.asObjectOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")
+            ?.asObjectOrNull()
+            ?.get("text")
+            ?.asObjectOrNull()
+            ?.get("runs")
+            ?.asArrayOrNull()
+            .orEmpty()
+
+        val artists = extractArtists(secondRuns)
+        val durationMs = extractDurationMs(renderer, secondRuns)
+
+        return TrackInfo(
+            id = videoId,
+            title = title,
+            artists = artists,
+            durationMs = durationMs
+        )
+    }
+
+    private fun extractArtists(runs: List<JsonElement>): List<String> {
+        val artistLinked = runs.mapNotNull { runEl ->
+            val run = runEl.asObjectOrNull() ?: return@mapNotNull null
+            val text = run["text"]?.asStringOrNull()?.trim() ?: return@mapNotNull null
+            val browseId = run["navigationEndpoint"]
+                ?.asObjectOrNull()
+                ?.get("browseEndpoint")
+                ?.asObjectOrNull()
+                ?.get("browseId")
+                ?.asStringOrNull()
+            if (browseId != null && (browseId.startsWith("UC") || browseId.startsWith("MPLA"))) {
+                text.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        }
+        if (artistLinked.isNotEmpty()) return artistLinked
+
+        val rawParts = runs.mapNotNull { it.asObjectOrNull()?.get("text")?.asStringOrNull() }
+            .joinToString("")
+            .split("•")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !isDurationToken(it) && !isMediaTypeLabel(it) }
+
+        return rawParts.firstOrNull()
+            ?.split("&", ",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+    }
+
+    private fun extractDurationMs(renderer: JsonObject, subtitleRuns: List<JsonElement>): Long? {
+        val fixedColumns = renderer["fixedColumns"]?.asArrayOrNull().orEmpty()
+        fixedColumns.forEach { col ->
+            val text = col.asObjectOrNull()
+                ?.get("musicResponsiveListItemFixedColumnRenderer")
+                ?.asObjectOrNull()
+                ?.get("text")
+                ?.let(::extractRunsText)
+            parseDurationToMs(text)?.let { return it }
+        }
+        subtitleRuns.forEach { runEl ->
+            val text = runEl.asObjectOrNull()?.get("text")?.asStringOrNull() ?: return@forEach
+            parseDurationToMs(text)?.let { return it }
+            text.split("•").forEach { part ->
+                parseDurationToMs(part)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun parseDurationToMs(raw: String?): Long? {
+        val trimmed = raw?.trim() ?: return null
+        if (!DURATION_REGEX.matches(trimmed)) return null
+        val parts = trimmed.split(":").mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60 + parts[1]) * 1000L
+            3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000L
             else -> null
+        }
+    }
+
+    private fun isDurationToken(value: String): Boolean = DURATION_REGEX.matches(value.trim())
+
+    private fun isMediaTypeLabel(value: String): Boolean {
+        val lower = value.lowercase()
+        return lower in setOf("song", "canción", "video", "vídeo", "album", "álbum", "ep", "single")
+    }
+
+    private fun extractTrackCountFromText(text: String): Int? {
+        val match = TRACK_COUNT_REGEX.find(text) ?: return null
+        return match.groupValues[1].replace(",", "").replace(".", "").toIntOrNull()
+    }
+
+    private fun findContinuationToken(root: JsonElement): String? {
+        findFirstObjectWithKey(root, "nextContinuationData")
+            ?.get("nextContinuationData")
+            ?.asObjectOrNull()
+            ?.get("continuation")
+            ?.asStringOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+
+        findFirstObjectWithKey(root, "continuationCommand")
+            ?.get("continuationCommand")
+            ?.asObjectOrNull()
+            ?.get("token")
+            ?.asStringOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+
+        return null
+    }
+
+    private fun extractRunsText(element: JsonElement): String {
+        val obj = element.asObjectOrNull() ?: return ""
+        val runs = obj["runs"]?.asArrayOrNull()
+        if (runs != null) {
+            return runs.mapNotNull { it.asObjectOrNull()?.get("text")?.asStringOrNull() }.joinToString("")
+        }
+        return obj["simpleText"]?.asStringOrNull().orEmpty()
+    }
+
+    private fun findFirstObjectWithKey(element: JsonElement, key: String): JsonObject? {
+        when (element) {
+            is JsonObject -> {
+                if (element.containsKey(key)) return element
+                element.values.forEach { child ->
+                    findFirstObjectWithKey(child, key)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                element.forEach { child ->
+                    findFirstObjectWithKey(child, key)?.let { return it }
+                }
+            }
+            else -> Unit
+        }
+        return null
+    }
+
+    private fun collectObjects(element: JsonElement, visitor: (JsonObject) -> Unit) {
+        when (element) {
+            is JsonObject -> {
+                visitor(element)
+                element.values.forEach { child -> collectObjects(child, visitor) }
+            }
+            is JsonArray -> {
+                element.forEach { child -> collectObjects(child, visitor) }
+            }
+            else -> Unit
         }
     }
 
@@ -463,189 +688,25 @@ class YouTubeMusicApiClient(
         val body: String
     )
 
-    @Serializable
-    private data class YouTubeChannelsResponse(
-        val items: List<YouTubeChannelDto> = emptyList()
-    )
-
-    @Serializable
-    private data class YouTubeChannelDto(
-        val id: String = "",
-        val snippet: YouTubeSnippetDto? = null
-    )
-
-    @Serializable
-    private data class YouTubePlaylistsResponse(
-        val items: List<YouTubePlaylistDto> = emptyList(),
-        val nextPageToken: String? = null
-    )
-
-    @Serializable
-    private data class YouTubePlaylistDto(
-        val id: String = "",
-        val snippet: YouTubeSnippetDto? = null,
-        val contentDetails: YouTubePlaylistContentDetails? = null
-    )
-
-    @Serializable
-    private data class YouTubePlaylistContentDetails(
-        val itemCount: Int? = null
-    )
-
-    @Serializable
-    private data class YouTubePlaylistItemsResponse(
-        val items: List<YouTubePlaylistItemDto> = emptyList(),
-        val nextPageToken: String? = null
-    )
-
-    @Serializable
-    private data class YouTubePlaylistItemDto(
-        val snippet: YouTubeSnippetDto? = null,
-        val contentDetails: YouTubePlaylistItemContentDetails? = null
-    )
-
-    @Serializable
-    private data class YouTubePlaylistItemContentDetails(
-        val videoId: String? = null
-    )
-
-    @Serializable
-    private data class YouTubeVideosResponse(
-        val items: List<YouTubeVideoDto> = emptyList(),
-        val nextPageToken: String? = null
-    )
-
-    @Serializable
-    private data class YouTubeVideoDto(
-        val id: String = "",
-        val snippet: YouTubeSnippetDto? = null,
-        val contentDetails: YouTubeVideoContentDetails? = null
-    )
-
-    @Serializable
-    private data class YouTubeVideoContentDetails(
-        val duration: String? = null
-    )
-
-    @Serializable
-    private data class YouTubeSearchResponse(
-        val items: List<YouTubeSearchItemDto> = emptyList()
-    )
-
-    @Serializable
-    private data class YouTubeSearchItemDto(
-        val id: YouTubeSearchId? = null,
-        val snippet: YouTubeSnippetDto? = null
-    )
-
-    @Serializable
-    private data class YouTubeSearchId(
-        val videoId: String? = null
-    )
-
-    @Serializable
-    private data class YouTubeSnippetDto(
-        val title: String? = null,
-        val channelTitle: String? = null,
-        val videoOwnerChannelTitle: String? = null,
-        val categoryId: String? = null,
-        val resourceId: YouTubeResourceId? = null
-    )
-
-    @Serializable
-    private data class YouTubeResourceId(
-        val kind: String = "youtube#video",
-        val videoId: String? = null
-    )
-
-    @Serializable
-    private data class CreatePlaylistRequest(
-        val snippet: CreatePlaylistSnippet,
-        val status: CreatePlaylistStatus
-    )
-
-    @Serializable
-    private data class CreatePlaylistSnippet(
-        val title: String,
-        val description: String
-    )
-
-    @Serializable
-    private data class CreatePlaylistStatus(
-        val privacyStatus: String
-    )
-
-    @Serializable
-    private data class YouTubeCreatedPlaylist(
-        val id: String = ""
-    )
-
-    @Serializable
-    private data class InsertPlaylistItemRequest(
-        val snippet: InsertPlaylistItemSnippet
-    )
-
-    @Serializable
-    private data class InsertPlaylistItemSnippet(
-        val playlistId: String,
-        val resourceId: InsertPlaylistItemResourceId
-    )
-
-    @Serializable
-    private data class InsertPlaylistItemResourceId(
-        val kind: String,
-        val videoId: String
-    )
-
-    @Serializable
-    private data class YouTubeErrorEnvelope(
-        val error: YouTubeErrorBody? = null
-    )
-
-    @Serializable
-    private data class YouTubeErrorBody(
-        val message: String? = null,
-        val errors: List<YouTubeErrorDetail> = emptyList()
-    )
-
-    @Serializable
-    private data class YouTubeErrorDetail(
-        val reason: String? = null,
-        val message: String? = null
-    )
+    private fun JsonElement.asObjectOrNull(): JsonObject? = this as? JsonObject
+    private fun JsonElement.asArrayOrNull(): JsonArray? = this as? JsonArray
+    private fun JsonElement.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
 
     companion object {
         private const val TAG = "YouTubeMusicApiClient"
-        private const val MUSIC_CATEGORY_ID = "10"
-        private const val MAX_RESULTS = 50
-        private const val SEARCH_MAX_RESULTS = 10
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val CLIENT_NAME = "WEB_REMIX"
+        private const val CLIENT_NAME_ID = "67"
+        private const val DEFAULT_CLIENT_VERSION = "1.20260301.01.00"
+        private const val SONGS_SEARCH_PARAMS = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
+        private const val ADD_VIDEOS_BATCH_SIZE = 50
         private const val MAX_SEARCH_CACHE_ENTRIES = 500
         private const val MAX_ERROR_MESSAGE_CHARS = 160
         private const val MAX_RATE_LIMIT_RETRIES = 2
         private const val TRANSIENT_RATE_LIMIT_DELAY_MS = 1_500L
         private val WHITESPACE_REGEX = Regex("\\s+")
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val ISO_DURATION_REGEX = Regex("^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$")
-
-        internal fun parseIsoDurationMs(iso: String?): Long? {
-            if (iso.isNullOrBlank()) return null
-            val match = ISO_DURATION_REGEX.matchEntire(iso.trim()) ?: return null
-            val hours = match.groupValues[1].toLongOrNull() ?: 0L
-            val minutes = match.groupValues[2].toLongOrNull() ?: 0L
-            val seconds = match.groupValues[3].toLongOrNull() ?: 0L
-            val totalSeconds = hours * 3600L + minutes * 60L + seconds
-            return if (totalSeconds > 0L) totalSeconds * 1000L else null
-        }
-
-        internal fun decodeHtmlEntities(input: String): String {
-            if (!input.contains('&')) return input
-            return input
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&apos;", "'")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&")
-        }
+        private val EXCLUDED_PLAYLIST_BROWSE_IDS = setOf("VLLM", "LM", "VLSE", "SE", "FEmusic_liked_playlists")
+        private val DURATION_REGEX = Regex("^\\d{1,2}:\\d{2}(:\\d{2})?$")
+        private val TRACK_COUNT_REGEX = Regex("(\\d[\\d.,]*)\\s+(?:songs?|canciones?|tracks?|pistas?)", RegexOption.IGNORE_CASE)
     }
 }

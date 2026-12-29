@@ -83,6 +83,8 @@ fun MainScreen(
     onConnectSpotify: () -> Unit,
     onDisconnectSpotify: () -> Unit,
     onConnectYtMusic: () -> Unit,
+    onDismissYtMusicLogin: () -> Unit,
+    onYtMusicAuthCaptured: (CapturedYouTubeMusicAuth) -> Unit,
     onDisconnectYtMusic: () -> Unit,
     onSelectDirection: (TransferDirection) -> Unit,
     onRefreshPlaylists: () -> Unit,
@@ -304,6 +306,13 @@ fun MainScreen(
         TransferReportDialog(
             report = report,
             onDismiss = onDismissReport
+        )
+    }
+
+    if (uiState.showYtMusicLoginDialog) {
+        YouTubeMusicLoginDialog(
+            onAuthCaptured = onYtMusicAuthCaptured,
+            onDismiss = onDismissYtMusicLogin
         )
     }
 
@@ -1077,6 +1086,7 @@ private fun TransferReportDialog(
     report: TransferReport,
     onDismiss: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
     val directionLabel = when (report.direction) {
         TransferDirection.SPOTIFY_TO_YTM -> "Spotify → YouTube Music"
         TransferDirection.YTM_TO_SPOTIFY -> "YouTube Music → Spotify"
@@ -1152,6 +1162,22 @@ private fun TransferReportDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.tertiary
                         )
+                    }
+
+                    if (report.direction.destination == MusicProvider.YOUTUBE_MUSIC &&
+                        outcome.errorMessage == null &&
+                        !outcome.destinationPlaylistId.isNullOrBlank()
+                    ) {
+                        TextButton(
+                            onClick = {
+                                uriHandler.openUri(
+                                    "https://music.youtube.com/playlist?list=${outcome.destinationPlaylistId}"
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Abrir en YT Music")
+                        }
                     }
 
                     if (outcome.unmatchedTracks.isNotEmpty() && outcome.errorMessage == null) {

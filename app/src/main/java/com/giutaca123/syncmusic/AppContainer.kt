@@ -1,6 +1,7 @@
 package com.giutaca123.syncmusic
 
 import android.content.Context
+import android.webkit.CookieManager
 import com.giutaca123.syncmusic.data.cache.SharedPrefsTrackMatchCache
 import com.giutaca123.syncmusic.data.cache.TrackMatchCache
 import com.giutaca123.syncmusic.data.session.AndroidKeyStoreSessionCipher
@@ -8,7 +9,6 @@ import com.giutaca123.syncmusic.data.session.SessionStore
 import com.giutaca123.syncmusic.data.session.SharedPrefsSessionStore
 import com.giutaca123.syncmusic.data.spotify.SpotifyApiClient
 import com.giutaca123.syncmusic.data.spotify.SpotifyAuthManager
-import com.giutaca123.syncmusic.data.ytmusic.GoogleYouTubeAuthManager
 import com.giutaca123.syncmusic.data.ytmusic.YouTubeMusicApiClient
 import com.giutaca123.syncmusic.domain.transfer.PlaylistTransferService
 import okhttp3.OkHttpClient
@@ -38,14 +38,8 @@ class AppContainer(context: Context) {
         httpClient = httpClient
     )
 
-    val youTubeAuthManager: GoogleYouTubeAuthManager = GoogleYouTubeAuthManager(
-        context = context.applicationContext,
-        sessionStore = sessionStore,
-        httpClient = httpClient
-    )
-
     val youTubeMusicApiClient: YouTubeMusicApiClient = YouTubeMusicApiClient(
-        authProvider = youTubeAuthManager,
+        sessionStore = sessionStore,
         httpClient = httpClient
     )
 
@@ -58,4 +52,13 @@ class AppContainer(context: Context) {
         youtubeMusicClient = youTubeMusicApiClient,
         trackMatchCache = trackMatchCache
     )
+
+    fun clearYtMusicWebCookies() {
+        runCatching {
+            CookieManager.getInstance().apply {
+                removeAllCookies(null)
+                flush()
+            }
+        }
+    }
 }

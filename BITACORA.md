@@ -22,6 +22,9 @@ Registro de cambios, mejoras, correcciones y subidas a Google Play. Formato basa
 - Verificación automática de secretos y alineación de 16 KB (`zipalign -c -P 16 -v 4`) en `.github/workflows/release.yml`.
 
 ### Cambiado
+- **YouTube Music migrado a InnerTube sin cuota diaria (distribución APK directo):** se omitió YouTube Data API v3 (`AuthorizationClient` / `play-services-auth`) para eliminar el límite de 10,000 unidades/día y resolver la visibilidad de playlists en Cuentas de Marca (*Brand Accounts*). Ahora el inicio de sesión usa `YouTubeMusicLoginDialog` (WebView local sin autocierre con botón explícito **«Usar esta cuenta»**), captura `DELEGATED_SESSION_ID` (`X-Goog-PageId` + `context.user.onBehalfOfUser`), `SESSION_INDEX` (`X-Goog-AuthUser`) e `INNERTUBE_CLIENT_VERSION`, cifra la sesión con Android Keystore y limpia las cookies al pulsar **Desconectar**.
+- Búsqueda de InnerTube sin cuota con fallback automático sin filtro cuando el filtro de canciones no encuentra coincidencia, creación/actualización en lotes de 50 con `DEDUPE_OPTION_SKIP`, eliminación vía `POST /playlist/delete`, prevención de playlists vacías cuando no hay coincidencias y botón **«Abrir en YT Music»** en `TransferReportDialog`.
+- `PlaylistTransferService` desactiva por defecto el indexado previo del catálogo de YouTube (`enableDestinationCatalogIndex = false`) porque ya no hay cuota diaria en búsquedas.
 - Migración completa de `applicationId`, `namespace` y todos los paquetes Kotlin a `com.giutaca123.syncmusic` (`versionCode = 3`, `versionName = "1.1.0"`).
 - `SpotifyAuthManager.SCOPES` ahora incluye `playlist-modify-public` para permitir dejar de seguir/eliminar playlists públicas en pruebas.
 - Cumplimiento Android 16 edge-to-edge: `Modifier.navigationBarsPadding()` en el `bottomBar` de `MainScreen.kt` y diálogo de privacidad con enlace directo a GitHub Pages.

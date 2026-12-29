@@ -250,7 +250,12 @@ class PlaylistTransferServiceTest {
             }
         )
 
-        val report = PlaylistTransferService(spotify, ytm, cache).transfer(
+        val report = PlaylistTransferService(
+            spotifyClient = spotify,
+            youtubeMusicClient = ytm,
+            trackMatchCache = cache,
+            enableDestinationCatalogIndex = true
+        ).transfer(
             direction = TransferDirection.SPOTIFY_TO_YTM,
             playlists = listOf(PlaylistSummary(id = "pl-src", name = "Coldplay Copy", trackCount = 2))
         )
@@ -456,5 +461,35 @@ class PlaylistTransferServiceTest {
         assertEquals(0, report.totalMatchedTracks)
         assertEquals(0, report.totalUnmatchedTracks)
         assertEquals("YouTube API error", report.outcomes.single().errorMessage)
+    }
+
+    @Test
+    fun `does not create empty playlist when no tracks match`() = runTest {
+        val spotify = FakeClient(
+            provider = MusicProvider.SPOTIFY,
+            tracksByPlaylist = mapOf(
+                "pl-empty" to listOf(
+                    TrackInfo(id = "sp-1", title = "Missing One", artists = listOf("Nobody")),
+                    TrackInfo(id = "sp-2", title = "Missing Two", artists = listOf("Nobody"))
+                )
+            )
+        )
+        val ytm = FakeClient(
+            provider = MusicProvider.YOUTUBE_MUSIC,
+            searchFn = { emptyList() }
+        )
+
+        val report = PlaylistTransferService(spotify, ytm).transfer(
+            direction = TransferDirection.SPOTIFY_TO_YTM,
+            playlists = listOf(PlaylistSummary(id = "pl-empty", name = "No Matches", trackCount = 2))
+        )
+
+        assertTrue(ytm.createdPlaylists.isEmpty())
+        val outcome = report.outcomes.single()
+        assertNull(outcome.destinationPlaylistId)
+        assertNull(outcome.errorMessage)
+        assertNotNull(outcome.warningMessage)
+        assertEquals(0, outcome.matchedCount)
+        assertEquals(2, outcome.unmatchedTracks.size)
     }
 }
