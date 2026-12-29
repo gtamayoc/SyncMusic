@@ -162,16 +162,29 @@ class SpotifyApiClient(
         val createdBody = executeJsonRequest(method = "POST", url = createUrl, jsonBody = createPayload)
         val created = json.decodeFromString<SpotifyCreatedPlaylist>(createdBody)
 
-        trackIds.chunked(ADD_TRACKS_BATCH_SIZE).forEach { batch ->
-            val addUrl = "${baseUrl.trimEnd('/')}/playlists/${created.id}/items"
+        addTracksToPlaylist(created.id, trackIds)
+
+        return created.id
+    }
+
+    override suspend fun addTracksToPlaylist(
+        playlistId: String,
+        trackIds: List<String>
+    ) {
+        require(playlistId != LIKED_SONGS_PLAYLIST_ID) {
+            "No se puede actualizar Canciones que me gustan"
+        }
+        val cleanIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanIds.isEmpty()) return
+
+        cleanIds.chunked(ADD_TRACKS_BATCH_SIZE).forEach { batch ->
+            val addUrl = "${baseUrl.trimEnd('/')}/playlists/$playlistId/items"
             val uris = batch.map { id ->
                 if (id.startsWith("spotify:track:")) id else "spotify:track:$id"
             }
             val addPayload = json.encodeToString(AddSpotifyTracksRequest(uris = uris))
             executeJsonRequest(method = "POST", url = addUrl, jsonBody = addPayload)
         }
-
-        return created.id
     }
 
     override suspend fun deletePlaylist(playlistId: String) {

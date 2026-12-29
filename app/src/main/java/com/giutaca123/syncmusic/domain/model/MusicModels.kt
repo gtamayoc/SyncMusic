@@ -75,13 +75,26 @@ data class TrackInfo(
     val isrc: String? = null
 )
 
+sealed class PlaylistTransferMode {
+    data object CreateNew : PlaylistTransferMode()
+    data class CreateWithName(val customName: String) : PlaylistTransferMode()
+    data class UpdateExisting(
+        val targetPlaylistId: String,
+        val targetPlaylistName: String
+    ) : PlaylistTransferMode()
+}
+
 data class PlaylistTransferOutcome(
     val playlistName: String,
     val destinationPlaylistId: String?,
     val totalTracks: Int,
     val matchedCount: Int,
     val unmatchedTracks: List<TrackInfo>,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val warningMessage: String? = null,
+    val wasUpdated: Boolean = false,
+    val addedCount: Int = matchedCount,
+    val alreadyPresentCount: Int = 0
 )
 
 data class TransferProgress(
@@ -99,9 +112,12 @@ data class TransferReport(
     val totalPlaylistsSucceeded: Int
         get() = outcomes.count { it.errorMessage == null }
 
+    val totalPlaylistsFailed: Int
+        get() = outcomes.count { it.errorMessage != null }
+
     val totalMatchedTracks: Int
-        get() = outcomes.sumOf { it.matchedCount }
+        get() = outcomes.filter { it.errorMessage == null }.sumOf { it.matchedCount }
 
     val totalUnmatchedTracks: Int
-        get() = outcomes.sumOf { it.unmatchedTracks.size }
+        get() = outcomes.filter { it.errorMessage == null }.sumOf { it.unmatchedTracks.size }
 }

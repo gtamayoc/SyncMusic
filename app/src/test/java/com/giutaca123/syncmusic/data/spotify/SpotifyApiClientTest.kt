@@ -214,6 +214,35 @@ class SpotifyApiClientTest {
     }
 
     @Test
+    fun `addTracksToPlaylist batches by 100 formats URIs skips empty and rejects Liked Songs`() = runTest {
+        client.addTracksToPlaylist("pl-empty", listOf(" ", ""))
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"snapshot_id":"snap1"}"""))
+        server.enqueue(MockResponse().setBody("""{"snapshot_id":"snap2"}"""))
+
+        val ids = (1..105).map { if (it == 1) "spotify:track:trk1" else "trk$it" }
+        client.addTracksToPlaylist("pl-upd", ids)
+
+        val req1 = server.takeRequest()
+        assertEquals("POST", req1.method)
+        assertEquals("/v1/playlists/pl-upd/items", req1.path)
+        val body1 = req1.body.readUtf8()
+        assertTrue(body1.contains("\"spotify:track:trk1\""))
+        assertTrue(body1.contains("\"spotify:track:trk100\""))
+
+        val req2 = server.takeRequest()
+        assertEquals("POST", req2.method)
+        assertEquals("/v1/playlists/pl-upd/items", req2.path)
+        val body2 = req2.body.readUtf8()
+        assertTrue(body2.contains("\"spotify:track:trk101\""))
+        assertTrue(body2.contains("\"spotify:track:trk105\""))
+
+        val failed = runCatching { client.addTracksToPlaylist(LIKED_SONGS_PLAYLIST_ID, listOf("trk1")) }.exceptionOrNull()
+        assertTrue(failed is IllegalArgumentException)
+    }
+
+    @Test
     fun `deletePlaylist calls DELETE followers endpoint and rejects Liked Songs`() = runTest {
         server.enqueue(MockResponse().setResponseCode(200))
         client.deletePlaylist("pl-delete-1")

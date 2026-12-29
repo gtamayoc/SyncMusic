@@ -1,6 +1,8 @@
 package com.giutaca123.syncmusic
 
 import android.content.Context
+import com.giutaca123.syncmusic.data.cache.SharedPrefsTrackMatchCache
+import com.giutaca123.syncmusic.data.cache.TrackMatchCache
 import com.giutaca123.syncmusic.data.session.AndroidKeyStoreSessionCipher
 import com.giutaca123.syncmusic.data.session.SessionStore
 import com.giutaca123.syncmusic.data.session.SharedPrefsSessionStore
@@ -47,8 +49,13 @@ class AppContainer(context: Context) {
         httpClient = httpClient
     )
 
+    val trackMatchCache: TrackMatchCache = SharedPrefsTrackMatchCache(
+        prefs = context.getSharedPreferences("syncmusic_track_cache", Context.MODE_PRIVATE)
+    )
+
     val transferService: PlaylistTransferService = PlaylistTransferService(
         spotifyClient = spotifyApiClient,
-        youtubeMusicClient = youTubeMusicApiClient
+        youtubeMusicClient = youTubeMusicApiClient,
+        trackMatchCache = trackMatchCache
     )
 }

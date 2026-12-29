@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -39,6 +40,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -56,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.giutaca123.syncmusic.R
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
+import com.giutaca123.syncmusic.domain.model.PlaylistTransferMode
 import com.giutaca123.syncmusic.domain.model.TransferDirection
 import com.giutaca123.syncmusic.domain.model.TransferProgress
 import com.giutaca123.syncmusic.domain.model.TransferReport
@@ -86,6 +91,9 @@ fun MainScreen(
     onClearSelection: () -> Unit,
     onDeleteSelectedPlaylists: () -> Unit,
     onStartTransfer: () -> Unit,
+    onResolvePlaylistConflict: (PlaylistTransferMode) -> Unit,
+    onDeleteConflictPlaylists: (Set<String>) -> Unit,
+    onCancelConflictResolution: () -> Unit,
     onCancelTransfer: () -> Unit,
     onDismissReport: () -> Unit,
     onDismissStatus: () -> Unit,
@@ -117,9 +125,10 @@ fun MainScreen(
                         .padding(16.dp)
                 ) {
                     val count = uiState.selectedPlaylistIds.size
-                    val label = when (count) {
-                        0 -> "Selecciona listas para transferir"
-                        1 -> "Transferir 1 lista"
+                    val label = when {
+                        uiState.isCheckingConflicts -> "Verificando listas en destino..."
+                        count == 0 -> "Selecciona listas para transferir"
+                        count == 1 -> "Transferir 1 lista"
                         else -> "Transferir $count listas"
                     }
                     Button(
@@ -272,6 +281,15 @@ fun MainScreen(
                 onDeleteSelectedPlaylists()
             },
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    uiState.pendingConflicts?.let { pending ->
+        PlaylistConflictDialog(
+            pending = pending,
+            onConfirm = onResolvePlaylistConflict,
+            onDeleteExisting = onDeleteConflictPlaylists,
+            onDismiss = onCancelConflictResolution
         )
     }
 
@@ -631,6 +649,382 @@ private fun DeletePlaylistsConfirmDialog(
     )
 }
 
+private enum class ConflictOption {
+    UPDATE_EXISTING,
+    DELETE_EXISTING,
+    CREATE_SAME_NAME,
+    CREATE_CUSTOM_NAME
+}
+
+@Composable
+private fun PlaylistConflictDialog(
+    pending: PendingPlaylistConflicts,
+    onConfirm: (PlaylistTransferMode) -> Unit,
+    onDeleteExisting: (Set<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val conflict = pending.currentConflict
+    val source = conflict.sourcePlaylist
+    val existingList = conflict.existingPlaylists
+    val existingIdsKey = existingList.map { it.id }
+    val primary = conflict.primaryExistingPlaylist
+    val destLabel = when (pending.direction.destination) {
+        MusicProvider.SPOTIFY -> "Spotify"
+        MusicProvider.YOUTUBE_MUSIC -> "YouTube Music"
+    }
+    val hasStrictLargest = existingList.size > 1 &&
+        primary.trackCount != null &&
+        primary.trackCount > (existingList[1].trackCount ?: -1)
+
+    var selectedOption by remember(source.id, existingIdsKey) { mutableStateOf(ConflictOption.UPDATE_EXISTING) }
+    var selectedUpdateTargetId by remember(source.id, existingIdsKey) { mutableStateOf(primary.id) }
+    var selectedDeleteIds by remember(source.id, existingIdsKey) {
+        mutableStateOf(
+            if (existingList.size > 1) {
+                existingList.drop(1).map { it.id }.toSet()
+            } else {
+                setOf(primary.id)
+            }
+        )
+    }
+    var customName by remember(source.id) {
+        mutableStateOf(
+            suggestAlternativePlaylistName(
+                baseName = source.name,
+                existingNormalizedNames = pending.existingDestinationNames
+            )
+        )
+    }
+
+    val title = if (pending.conflicts.size > 1) {
+        "La lista ya existe (${pending.currentIndex + 1} de ${pending.conflicts.size})"
+    } else {
+        "La lista ya existe"
+    }
+
+    val primaryTrackInfo = primary.trackCount?.let { " ($it canciones)" }.orEmpty()
+    val headerText = if (existingList.size > 1) {
+        "Ya existen ${existingList.size} listas llamadas «${source.name}» en $destLabel. Elige qué hacer o borra duplicadas antes de continuar."
+    } else {
+        "Ya existe una lista llamada «${primary.name}»$primaryTrackInfo en $destLabel."
+    }
+
+    val isCustomNameBlank = customName.isBlank()
+    val isCustomNameExisting = !isCustomNameBlank &&
+        normalizePlaylistName(customName) in pending.existingDestinationNames
+
+    AlertDialog(
+        onDismissRequest = { if (!pending.isDeleting) onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (pending.errorMessage != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = pending.errorMessage,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                } else if (pending.feedbackMessage != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = pending.feedbackMessage,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                Text(
+                    text = headerText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                ConflictOptionRow(
+                    selected = selectedOption == ConflictOption.UPDATE_EXISTING,
+                    enabled = !pending.isDeleting,
+                    title = "Actualizar existente",
+                    subtitle = if (existingList.size > 1) {
+                        "Elige cuál actualizar agregando solo las canciones faltantes."
+                    } else {
+                        "Agrega las canciones faltantes sin duplicar las que ya están."
+                    },
+                    onClick = { selectedOption = ConflictOption.UPDATE_EXISTING }
+                )
+
+                if (selectedOption == ConflictOption.UPDATE_EXISTING && existingList.size > 1) {
+                    Column(modifier = Modifier.padding(start = 28.dp, bottom = 6.dp)) {
+                        existingList.forEachIndexed { idx, item ->
+                            val countText = item.trackCount?.let { "$it canciones" } ?: "Sin conteo de canciones"
+                            val badge = if (idx == 0 && hasStrictLargest) " · Más canciones" else ""
+                            ConflictOptionRow(
+                                selected = selectedUpdateTargetId == item.id,
+                                enabled = !pending.isDeleting,
+                                title = "#${idx + 1} · ${item.name}",
+                                subtitle = countText + badge,
+                                onClick = { selectedUpdateTargetId = item.id }
+                            )
+                        }
+                    }
+                }
+
+                ConflictOptionRow(
+                    selected = selectedOption == ConflictOption.DELETE_EXISTING,
+                    enabled = !pending.isDeleting,
+                    title = if (existingList.size > 1) "Borrar listas existentes" else "Borrar lista existente",
+                    subtitle = if (existingList.size > 1) {
+                        "Elimina las duplicadas que elijas en $destLabel (menores, algunas o todas) y luego decide cómo continuar."
+                    } else {
+                        "Elimina la lista actual en $destLabel y crea una nueva."
+                    },
+                    onClick = { selectedOption = ConflictOption.DELETE_EXISTING }
+                )
+
+                if (selectedOption == ConflictOption.DELETE_EXISTING) {
+                    Column(modifier = Modifier.padding(start = 20.dp, bottom = 6.dp)) {
+                        if (existingList.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        selectedDeleteIds = existingList.drop(1).map { it.id }.toSet()
+                                    },
+                                    enabled = !pending.isDeleting,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text(if (hasStrictLargest) "Solo las menores" else "Dejar solo 1")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        selectedDeleteIds = existingList.map { it.id }.toSet()
+                                    },
+                                    enabled = !pending.isDeleting,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Todas")
+                                }
+                            }
+                        }
+
+                        existingList.forEachIndexed { idx, item ->
+                            val countText = item.trackCount?.let { "$it canciones" } ?: "Sin conteo de canciones"
+                            val badge = if (idx == 0 && hasStrictLargest) " · Más canciones" else ""
+                            val isChecked = item.id in selectedDeleteIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(enabled = !pending.isDeleting) {
+                                        selectedDeleteIds = if (isChecked) {
+                                            selectedDeleteIds - item.id
+                                        } else {
+                                            selectedDeleteIds + item.id
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = null,
+                                    enabled = !pending.isDeleting
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (existingList.size > 1) "#${idx + 1} · ${item.name}" else item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = countText + badge,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        val remaining = existingList.size - selectedDeleteIds.size
+                        val deleteSummary = when {
+                            selectedDeleteIds.isEmpty() ->
+                                "Selecciona al menos una lista para borrar."
+                            selectedDeleteIds.size == existingList.size ->
+                                "Se borrarán todas y se creará «${source.name}» como lista nueva."
+                            else ->
+                                "Se borrarán ${selectedDeleteIds.size} y quedará${if (remaining == 1) " 1 lista" else "n $remaining listas"} para continuar."
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = deleteSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                ConflictOptionRow(
+                    selected = selectedOption == ConflictOption.CREATE_SAME_NAME,
+                    enabled = !pending.isDeleting,
+                    title = "Crear otra con el mismo nombre",
+                    subtitle = "Crea una lista nueva llamada «${source.name}».",
+                    onClick = { selectedOption = ConflictOption.CREATE_SAME_NAME }
+                )
+                ConflictOptionRow(
+                    selected = selectedOption == ConflictOption.CREATE_CUSTOM_NAME,
+                    enabled = !pending.isDeleting,
+                    title = "Crear con otro nombre",
+                    subtitle = "Crea una lista nueva con el nombre que elijas.",
+                    onClick = { selectedOption = ConflictOption.CREATE_CUSTOM_NAME }
+                )
+
+                if (selectedOption == ConflictOption.CREATE_CUSTOM_NAME) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customName,
+                        onValueChange = { customName = it },
+                        enabled = !pending.isDeleting,
+                        label = { Text("Nuevo nombre") },
+                        singleLine = true,
+                        isError = isCustomNameBlank,
+                        supportingText = when {
+                            isCustomNameBlank -> {
+                                { Text("Ingresa un nombre para la nueva lista.") }
+                            }
+                            isCustomNameExisting -> {
+                                { Text("Ya existe una lista con este nombre en $destLabel; se creará una nueva.") }
+                            }
+                            else -> null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (selectedOption == ConflictOption.DELETE_EXISTING) {
+                val deleteLabel = when {
+                    pending.isDeleting -> "Eliminando..."
+                    selectedDeleteIds.size == existingList.size && existingList.size > 1 ->
+                        "Borrar todas (${selectedDeleteIds.size})"
+                    selectedDeleteIds.size == 1 -> "Borrar 1 lista"
+                    else -> "Borrar ${selectedDeleteIds.size} listas"
+                }
+                Button(
+                    enabled = !pending.isDeleting && selectedDeleteIds.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = { onDeleteExisting(selectedDeleteIds) }
+                ) {
+                    if (pending.isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(deleteLabel)
+                }
+            } else {
+                val confirmEnabled = !pending.isDeleting &&
+                    (selectedOption != ConflictOption.CREATE_CUSTOM_NAME || !isCustomNameBlank)
+                val confirmLabel = if (pending.hasNextConflict) "Siguiente" else "Continuar"
+                Button(
+                    enabled = confirmEnabled,
+                    onClick = {
+                        val mode = when (selectedOption) {
+                            ConflictOption.UPDATE_EXISTING -> {
+                                val target = existingList.firstOrNull { it.id == selectedUpdateTargetId } ?: primary
+                                PlaylistTransferMode.UpdateExisting(
+                                    targetPlaylistId = target.id,
+                                    targetPlaylistName = target.name
+                                )
+                            }
+                            ConflictOption.CREATE_SAME_NAME -> PlaylistTransferMode.CreateNew
+                            ConflictOption.CREATE_CUSTOM_NAME -> PlaylistTransferMode.CreateWithName(customName.trim())
+                            ConflictOption.DELETE_EXISTING -> error("Handled above")
+                        }
+                        onConfirm(mode)
+                    }
+                ) {
+                    Text(confirmLabel)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !pending.isDeleting
+            ) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ConflictOptionRow(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                onClick = onClick,
+                role = Role.RadioButton
+            )
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            enabled = enabled
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 @Composable
 private fun TransferProgressDialog(
     progress: TransferProgress,
@@ -697,8 +1091,21 @@ private fun TransferReportDialog(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             ) {
+                val summaryLine = when {
+                    report.totalPlaylistsSucceeded == 0 && report.totalPlaylistsFailed > 0 -> {
+                        val label = if (report.totalPlaylistsFailed == 1) "1 lista con error" else "${report.totalPlaylistsFailed} listas con error"
+                        "$directionLabel • $label"
+                    }
+                    report.totalPlaylistsFailed > 0 -> {
+                        val errLabel = if (report.totalPlaylistsFailed == 1) "1 con error" else "${report.totalPlaylistsFailed} con error"
+                        "$directionLabel • ${report.totalMatchedTracks} transferidas, ${report.totalUnmatchedTracks} no encontradas • $errLabel"
+                    }
+                    else -> {
+                        "$directionLabel • ${report.totalMatchedTracks} transferidas, ${report.totalUnmatchedTracks} no encontradas"
+                    }
+                }
                 Text(
-                    text = "$directionLabel • ${report.totalMatchedTracks} transferidas, ${report.totalUnmatchedTracks} no encontradas",
+                    text = summaryLine,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -716,11 +1123,34 @@ private fun TransferReportDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
+                    } else if (outcome.wasUpdated) {
+                        val updateSummary = when {
+                            outcome.addedCount > 0 && outcome.alreadyPresentCount > 0 ->
+                                "Actualizada • ${outcome.addedCount} agregadas, ${outcome.alreadyPresentCount} ya existían (${outcome.matchedCount} de ${outcome.totalTracks})"
+                            outcome.addedCount > 0 ->
+                                "Actualizada • ${outcome.addedCount} de ${outcome.totalTracks} canciones agregadas"
+                            else ->
+                                "Actualizada • Ya tenía todas las canciones encontradas (${outcome.alreadyPresentCount} de ${outcome.totalTracks})"
+                        }
+                        Text(
+                            text = updateSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         Text(
                             text = "${outcome.matchedCount} de ${outcome.totalTracks} canciones transferidas",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (outcome.warningMessage != null && outcome.errorMessage == null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = outcome.warningMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
                         )
                     }
 

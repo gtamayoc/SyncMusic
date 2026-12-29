@@ -23,6 +23,7 @@ class YouTubeMusicApiClientTest {
 
     private lateinit var server: MockWebServer
     private lateinit var client: YouTubeMusicApiClient
+    private val recordedDelays = mutableListOf<Long>()
     private var forceRefreshCalls = 0
     private var currentToken = "yt-token-1"
 
@@ -53,12 +54,14 @@ class YouTubeMusicApiClientTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
+        recordedDelays.clear()
         forceRefreshCalls = 0
         currentToken = "yt-token-1"
         client = YouTubeMusicApiClient(
             authProvider = fakeAuth,
             httpClient = OkHttpClient(),
-            baseUrl = server.url("/youtube/v3").toString().trimEnd('/')
+            baseUrl = server.url("/youtube/v3").toString().trimEnd('/'),
+            delayMs = { recordedDelays += it }
         )
     }
 
@@ -292,6 +295,77 @@ class YouTubeMusicApiClientTest {
 
         val id = client.createPlaylistWithTracks("Te Regalo", "Transferida con SyncMusic", listOf("v1"))
         assertEquals("PL-REGALO", id)
+    }
+
+    @Test
+    fun `addTracksToPlaylist inserts youtube#video items skips empty and rejects Liked Songs`() = runTest {
+        client.addTracksToPlaylist("PL-UPD", listOf(" ", ""))
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"id":"item1"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"item2"}"""))
+
+        client.addTracksToPlaylist("PL-UPD", listOf("vid1", " vid2 "))
+        val req1 = server.takeRequest()
+        assertEquals("POST", req1.method)
+        assertEquals("/youtube/v3/playlistItems?part=snippet", req1.path)
+        val body1 = req1.body.readUtf8()
+        assertTrue(body1.contains("\"playlistId\":\"PL-UPD\""))
+        assertTrue(body1.contains("\"kind\":\"youtube#video\""))
+        assertTrue(body1.contains("\"videoId\":\"vid1\""))
+
+        val req2 = server.takeRequest()
+        val body2 = req2.body.readUtf8()
+        assertTrue(body2.contains("\"playlistId\":\"PL-UPD\""))
+        assertTrue(body2.contains("\"videoId\":\"vid2\""))
+
+        val err = runCatching { client.addTracksToPlaylist(LIKED_SONGS_PLAYLIST_ID, listOf("vid1")) }.exceptionOrNull()
+        assertTrue(err is IllegalArgumentException)
+    }
+
+    @Test
+    fun `addTracksToPlaylist deduplicates ids skips 409 alreadyExists and continues inserting`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody("""{"error":{"code":409,"message":"Requested entity already exists.","errors":[{"reason":"alreadyExists","message":"Requested entity already exists."}]}}""")
+        )
+        server.enqueue(MockResponse().setBody("""{"id":"item-ok"}"""))
+
+        client.addTracksToPlaylist("PL-UPD", listOf("vid1", "vid1", " vid2 "))
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"videoId\":\"vid1\""))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"videoId\":\"vid2\""))
+    }
+
+    @Test
+    fun `surfaces QuotaExceededException on 429 rateLimitExceeded for daily Search Queries quota`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .setBody(
+                    """{"error":{"code":429,"message":"Quota exceeded for quota metric 'Search Queries' and limit 'Search Queries per day' of service 'youtube.googleapis.com'.","errors":[{"reason":"rateLimitExceeded","message":"Quota exceeded for quota metric 'Search Queries' and limit 'Search Queries per day'."}]}}"""
+                )
+        )
+        val err = runCatching { client.searchCandidates(TrackInfo("t1", "Bajo el Sol", listOf("Artist"))) }.exceptionOrNull()
+        assertTrue(err is QuotaExceededException)
+        assertTrue(err!!.message.orEmpty().contains("cuota diaria"))
+        assertTrue(recordedDelays.isEmpty())
+    }
+
+    @Test
+    fun `retries transient non-quota 429 with backoff and succeeds`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .setBody("""{"error":{"code":429,"message":"Too many requests.","errors":[{"reason":"rateLimitExceeded","message":"Too many requests."}]}}""")
+        )
+        server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+
+        val lists = client.listPlaylists()
+        assertEquals(1, lists.size)
+        assertEquals(listOf(1_500L), recordedDelays)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

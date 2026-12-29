@@ -13,6 +13,7 @@ import com.giutaca123.syncmusic.data.ytmusic.YouTubeAuthProvider
 import com.giutaca123.syncmusic.data.ytmusic.YouTubeAuthRequestResult
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
+import com.giutaca123.syncmusic.domain.model.PlaylistTransferMode
 import com.giutaca123.syncmusic.domain.model.TransferDirection
 import com.giutaca123.syncmusic.domain.model.TransferProgress
 import com.giutaca123.syncmusic.domain.model.TransferReport
@@ -30,6 +31,54 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+data class PlaylistConflict(
+    val sourcePlaylist: PlaylistSummary,
+    val existingPlaylists: List<PlaylistSummary>
+) {
+    val primaryExistingPlaylist: PlaylistSummary
+        get() = existingPlaylists.first()
+
+    val duplicateCount: Int
+        get() = existingPlaylists.size
+}
+
+data class PendingPlaylistConflicts(
+    val direction: TransferDirection,
+    val selectedPlaylists: List<PlaylistSummary>,
+    val conflicts: List<PlaylistConflict>,
+    val currentIndex: Int = 0,
+    val resolvedModes: Map<String, PlaylistTransferMode> = emptyMap(),
+    val existingDestinationNames: Set<String> = emptySet(),
+    val isDeleting: Boolean = false,
+    val feedbackMessage: String? = null,
+    val errorMessage: String? = null
+) {
+    val currentConflict: PlaylistConflict
+        get() = conflicts[currentIndex]
+
+    val hasNextConflict: Boolean
+        get() = currentIndex + 1 < conflicts.size
+}
+
+private val CONFLICT_WHITESPACE_REGEX = Regex("\\s+")
+
+internal fun normalizePlaylistName(name: String): String =
+    name.trim().replace(CONFLICT_WHITESPACE_REGEX, " ").lowercase()
+
+internal fun suggestAlternativePlaylistName(
+    baseName: String,
+    existingNormalizedNames: Set<String>
+): String {
+    val trimmed = baseName.trim()
+    for (n in 2..999) {
+        val candidate = "$trimmed ($n)"
+        if (normalizePlaylistName(candidate) !in existingNormalizedNames) {
+            return candidate
+        }
+    }
+    return "$trimmed (2)"
+}
+
 data class SyncMusicUiState(
     val spotifyAccountName: String? = null,
     val isSpotifyClientConfigured: Boolean = false,
@@ -41,6 +90,8 @@ data class SyncMusicUiState(
     val selectedPlaylistIds: Set<String> = emptySet(),
     val isLoadingPlaylists: Boolean = false,
     val isDeletingPlaylists: Boolean = false,
+    val isCheckingConflicts: Boolean = false,
+    val pendingConflicts: PendingPlaylistConflicts? = null,
     val transferProgress: TransferProgress? = null,
     val transferReport: TransferReport? = null,
     val statusMessage: String? = null,
@@ -66,6 +117,8 @@ data class SyncMusicUiState(
             deletableSelectedPlaylists.isNotEmpty() &&
             !isLoadingPlaylists &&
             !isDeletingPlaylists &&
+            !isCheckingConflicts &&
+            pendingConflicts == null &&
             transferProgress == null
 
     val canStartTransfer: Boolean
@@ -73,6 +126,8 @@ data class SyncMusicUiState(
             isYtMusicConnected &&
             selectedPlaylistIds.isNotEmpty() &&
             !isDeletingPlaylists &&
+            !isCheckingConflicts &&
+            pendingConflicts == null &&
             transferProgress == null
 }
 
@@ -102,6 +157,8 @@ class MainViewModel(
     private var spotifyLoginJob: Job? = null
     private var loopbackReceiver: SpotifyLoopbackReceiver? = null
     private var playlistsJob: Job? = null
+    private var conflictCheckJob: Job? = null
+    private var conflictDeleteJob: Job? = null
     private var transferJob: Job? = null
 
     fun onForegroundChanged(foreground: Boolean) {
@@ -198,6 +255,8 @@ class MainViewModel(
 
     fun disconnectSpotify() {
         spotifyLoginJob?.cancel()
+        conflictCheckJob?.cancel()
+        conflictDeleteJob?.cancel()
         stopSpotifyLoopback()
         spotifyAuth.disconnect()
         _uiState.update { state ->
@@ -205,6 +264,8 @@ class MainViewModel(
             state.copy(
                 spotifyAccountName = null,
                 isVerifyingSpotify = false,
+                isCheckingConflicts = false,
+                pendingConflicts = null,
                 statusMessage = null,
                 errorMessage = null,
                 playlists = if (clearSourceLists) emptyList() else state.playlists,
@@ -287,6 +348,8 @@ class MainViewModel(
     }
 
     fun disconnectYtMusic() {
+        conflictCheckJob?.cancel()
+        conflictDeleteJob?.cancel()
         viewModelScope.launch(ioDispatcher) {
             ytMusicAuth.disconnect()
         }
@@ -295,6 +358,8 @@ class MainViewModel(
             state.copy(
                 ytMusicAccountName = null,
                 isVerifyingYtMusic = false,
+                isCheckingConflicts = false,
+                pendingConflicts = null,
                 statusMessage = null,
                 playlists = if (clearSourceLists) emptyList() else state.playlists,
                 selectedPlaylistIds = if (clearSourceLists) emptySet() else state.selectedPlaylistIds
@@ -304,11 +369,15 @@ class MainViewModel(
 
     fun setDirection(direction: TransferDirection) {
         if (_uiState.value.direction == direction) return
+        conflictCheckJob?.cancel()
+        conflictDeleteJob?.cancel()
         _uiState.update {
             it.copy(
                 direction = direction,
                 playlists = emptyList(),
                 selectedPlaylistIds = emptySet(),
+                isCheckingConflicts = false,
+                pendingConflicts = null,
                 statusMessage = null,
                 errorMessage = null
             )
@@ -463,16 +532,296 @@ class MainViewModel(
         val selected = snapshot.playlists.filter { it.id in snapshot.selectedPlaylistIds }
         if (selected.isEmpty()) return
 
+        conflictCheckJob?.cancel()
+        val destinationClient = when (snapshot.direction.destination) {
+            MusicProvider.SPOTIFY -> spotifyClient
+            MusicProvider.YOUTUBE_MUSIC -> ytMusicClient
+        }
+
+        _uiState.update {
+            it.copy(
+                isCheckingConflicts = true,
+                pendingConflicts = null,
+                statusMessage = null,
+                errorMessage = null
+            )
+        }
+
+        conflictCheckJob = viewModelScope.launch(ioDispatcher) {
+            try {
+                val destPlaylists = destinationClient.listPlaylists()
+                val realDestPlaylists = destPlaylists.filterNot { it.isLikedSongs }
+                val grouped = realDestPlaylists.groupBy { normalizePlaylistName(it.name) }
+                val existingNames = grouped.keys
+
+                val conflicts = selected.mapNotNull { source ->
+                    val matches = grouped[normalizePlaylistName(source.name)]
+                    if (matches.isNullOrEmpty()) {
+                        null
+                    } else {
+                        val sortedMatches = matches.sortedByDescending { it.trackCount ?: -1 }
+                        PlaylistConflict(
+                            sourcePlaylist = source,
+                            existingPlaylists = sortedMatches
+                        )
+                    }
+                }
+
+                val current = _uiState.value
+                if (current.direction != snapshot.direction ||
+                    !current.isSpotifyConnected ||
+                    !current.isYtMusicConnected
+                ) {
+                    _uiState.update { it.copy(isCheckingConflicts = false) }
+                    return@launch
+                }
+
+                if (conflicts.isEmpty()) {
+                    _uiState.update { it.copy(isCheckingConflicts = false) }
+                    launchTransfer(
+                        direction = snapshot.direction,
+                        selected = selected,
+                        modesBySourcePlaylistId = emptyMap()
+                    )
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingConflicts = false,
+                            pendingConflicts = PendingPlaylistConflicts(
+                                direction = snapshot.direction,
+                                selectedPlaylists = selected,
+                                conflicts = conflicts,
+                                existingDestinationNames = existingNames
+                            )
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isCheckingConflicts = false) }
+                throw ce
+            } catch (ex: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isCheckingConflicts = false,
+                        errorMessage = ex.message ?: "No se pudieron verificar las listas existentes en destino."
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveCurrentPlaylistConflict(mode: PlaylistTransferMode) {
+        val pending = _uiState.value.pendingConflicts ?: return
+        if (pending.isDeleting) return
+        val sanitizedMode = if (mode is PlaylistTransferMode.CreateWithName) {
+            val trimmed = mode.customName.trim()
+            if (trimmed.isEmpty()) return
+            PlaylistTransferMode.CreateWithName(trimmed)
+        } else {
+            mode
+        }
+
+        val currentSource = pending.currentConflict.sourcePlaylist
+        val updatedModes = pending.resolvedModes + (currentSource.id to sanitizedMode)
+        val updatedExistingNames = when (sanitizedMode) {
+            is PlaylistTransferMode.CreateWithName ->
+                pending.existingDestinationNames + normalizePlaylistName(sanitizedMode.customName)
+            is PlaylistTransferMode.CreateNew ->
+                pending.existingDestinationNames + normalizePlaylistName(currentSource.name)
+            is PlaylistTransferMode.UpdateExisting ->
+                pending.existingDestinationNames
+        }
+
+        if (pending.hasNextConflict) {
+            _uiState.update {
+                it.copy(
+                    pendingConflicts = pending.copy(
+                        currentIndex = pending.currentIndex + 1,
+                        resolvedModes = updatedModes,
+                        existingDestinationNames = updatedExistingNames,
+                        feedbackMessage = null,
+                        errorMessage = null
+                    )
+                )
+            }
+        } else {
+            _uiState.update { it.copy(pendingConflicts = null) }
+            launchTransfer(
+                direction = pending.direction,
+                selected = pending.selectedPlaylists,
+                modesBySourcePlaylistId = updatedModes
+            )
+        }
+    }
+
+    fun deleteConflictPlaylists(playlistIds: Set<String>) {
+        val pending = _uiState.value.pendingConflicts ?: return
+        if (pending.isDeleting) return
+        val targets = pending.currentConflict.existingPlaylists.filter { it.id in playlistIds }
+        if (targets.isEmpty()) return
+
+        val destinationClient = when (pending.direction.destination) {
+            MusicProvider.SPOTIFY -> spotifyClient
+            MusicProvider.YOUTUBE_MUSIC -> ytMusicClient
+        }
+
+        conflictDeleteJob?.cancel()
+        _uiState.update {
+            it.copy(
+                pendingConflicts = pending.copy(
+                    isDeleting = true,
+                    feedbackMessage = null,
+                    errorMessage = null
+                )
+            )
+        }
+
+        conflictDeleteJob = viewModelScope.launch(ioDispatcher) {
+            val deletedIds = mutableSetOf<String>()
+            var failedCount = 0
+            var lastError: String? = null
+
+            for (target in targets) {
+                try {
+                    destinationClient.deletePlaylist(target.id)
+                    deletedIds += target.id
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    failedCount++
+                    lastError = ex.message ?: "Error al eliminar «${target.name}»"
+                }
+            }
+
+            val latest = _uiState.value.pendingConflicts ?: return@launch
+            val errMsg = if (failedCount > 0) {
+                val base = "No se pudieron eliminar $failedCount de ${targets.size} listas."
+                if (!lastError.isNullOrBlank()) "$base $lastError" else base
+            } else {
+                null
+            }
+
+            if (deletedIds.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        pendingConflicts = latest.copy(
+                            isDeleting = false,
+                            errorMessage = errMsg
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val currentConflict = latest.currentConflict
+            val remainingForCurrent = currentConflict.existingPlaylists.filterNot { it.id in deletedIds }
+            val deletedSummary = if (deletedIds.size == 1) {
+                "Se eliminó 1 lista."
+            } else {
+                "Se eliminaron ${deletedIds.size} listas."
+            }
+
+            if (remainingForCurrent.isNotEmpty()) {
+                val updatedConflicts = buildList {
+                    latest.conflicts.forEachIndexed { idx, conflict ->
+                        when {
+                            idx < latest.currentIndex -> add(conflict)
+                            idx == latest.currentIndex -> add(conflict.copy(existingPlaylists = remainingForCurrent))
+                            else -> {
+                                val remaining = conflict.existingPlaylists.filterNot { it.id in deletedIds }
+                                if (remaining.isNotEmpty()) {
+                                    add(conflict.copy(existingPlaylists = remaining))
+                                }
+                            }
+                        }
+                    }
+                }
+                val feedback = "$deletedSummary " + if (remainingForCurrent.size == 1) {
+                    "Queda 1 lista; ya puedes actualizarla o elegir otra opción."
+                } else {
+                    "Quedan ${remainingForCurrent.size} listas."
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingConflicts = latest.copy(
+                            conflicts = updatedConflicts,
+                            isDeleting = false,
+                            feedbackMessage = feedback,
+                            errorMessage = errMsg
+                        )
+                    )
+                }
+            } else {
+                val updatedModes = latest.resolvedModes + (currentConflict.sourcePlaylist.id to PlaylistTransferMode.CreateNew)
+                val updatedExistingNames = latest.existingDestinationNames - normalizePlaylistName(currentConflict.sourcePlaylist.name)
+                val remainingSubsequent = latest.conflicts
+                    .drop(latest.currentIndex + 1)
+                    .mapNotNull { conflict ->
+                        val remaining = conflict.existingPlaylists.filterNot { it.id in deletedIds }
+                        if (remaining.isNotEmpty()) conflict.copy(existingPlaylists = remaining) else null
+                    }
+
+                if (remainingSubsequent.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            pendingConflicts = latest.copy(
+                                conflicts = remainingSubsequent,
+                                currentIndex = 0,
+                                resolvedModes = updatedModes,
+                                existingDestinationNames = updatedExistingNames,
+                                isDeleting = false,
+                                feedbackMessage = "$deletedSummary Se creará «${currentConflict.sourcePlaylist.name}» como lista nueva.",
+                                errorMessage = errMsg
+                            )
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(pendingConflicts = null) }
+                    launchTransfer(
+                        direction = latest.direction,
+                        selected = latest.selectedPlaylists,
+                        modesBySourcePlaylistId = updatedModes
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelConflictResolution() {
+        conflictCheckJob?.cancel()
+        conflictDeleteJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isCheckingConflicts = false,
+                pendingConflicts = null
+            )
+        }
+    }
+
+    private fun launchTransfer(
+        direction: TransferDirection,
+        selected: List<PlaylistSummary>,
+        modesBySourcePlaylistId: Map<String, PlaylistTransferMode>
+    ) {
+        if (selected.isEmpty()) return
+
         transferJob?.cancel()
         transferJob = viewModelScope.launch(ioDispatcher) {
+            val firstPlaylist = selected.first()
+            val firstMode = modesBySourcePlaylistId[firstPlaylist.id]
+            val firstDisplayName = when (firstMode) {
+                is PlaylistTransferMode.CreateWithName -> firstMode.customName.trim().ifBlank { firstPlaylist.name }
+                is PlaylistTransferMode.UpdateExisting -> firstMode.targetPlaylistName
+                else -> firstPlaylist.name
+            }
             _uiState.update {
                 it.copy(
                     transferProgress = TransferProgress(
                         currentPlaylistIndex = 1,
                         totalPlaylists = selected.size,
-                        currentPlaylistName = selected.first().name,
+                        currentPlaylistName = firstDisplayName,
                         currentTrackIndex = 0,
-                        totalTracksInPlaylist = selected.first().trackCount ?: 0
+                        totalTracksInPlaylist = firstPlaylist.trackCount ?: 0
                     ),
                     transferReport = null,
                     statusMessage = null,
@@ -482,8 +831,9 @@ class MainViewModel(
 
             try {
                 val report = transferService.transfer(
-                    direction = snapshot.direction,
+                    direction = direction,
                     playlists = selected,
+                    modesBySourcePlaylistId = modesBySourcePlaylistId,
                     onProgress = { progress ->
                         _uiState.update { it.copy(transferProgress = progress) }
                     }

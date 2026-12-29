@@ -14,5 +14,9 @@ interface MusicServiceClient {
         description: String,
         trackIds: List<String>
     ): String
+    suspend fun addTracksToPlaylist(
+        playlistId: String,
+        trackIds: List<String>
+    )
     suspend fun deletePlaylist(playlistId: String)
 }

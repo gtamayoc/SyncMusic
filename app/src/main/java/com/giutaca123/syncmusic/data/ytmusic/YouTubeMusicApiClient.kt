@@ -11,6 +11,7 @@ import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.repository.MusicServiceClient
 import com.giutaca123.syncmusic.domain.transfer.TrackMatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -36,6 +37,7 @@ class YouTubeMusicApiClient(
     private val authProvider: YouTubeAuthProvider,
     private val httpClient: OkHttpClient,
     private val baseUrl: String = "https://www.googleapis.com/youtube/v3",
+    private val delayMs: suspend (Long) -> Unit = { delay(it) },
     private val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -191,26 +193,42 @@ class YouTubeMusicApiClient(
         val created = json.decodeFromString<YouTubeCreatedPlaylist>(createdBody)
         require(created.id.isNotBlank()) { "YouTube no devolvió el identificador de la lista creada." }
 
+        addTracksToPlaylist(created.id, trackIds)
+
+        return created.id
+    }
+
+    override suspend fun addTracksToPlaylist(
+        playlistId: String,
+        trackIds: List<String>
+    ) {
+        require(playlistId != LIKED_SONGS_PLAYLIST_ID) {
+            "No se puede actualizar Canciones que me gustan"
+        }
+        val cleanIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return
+
         val insertUrl = "${baseUrl.trimEnd('/')}/playlistItems".toHttpUrl().newBuilder()
             .addQueryParameter("part", "snippet")
             .build()
             .toString()
 
-        trackIds.forEach { videoId ->
-            val cleanVideoId = videoId.trim()
-            if (cleanVideoId.isEmpty()) return@forEach
+        cleanIds.forEach { videoId ->
             val itemPayload = json.encodeToString(
                 InsertPlaylistItemRequest(
                     snippet = InsertPlaylistItemSnippet(
-                        playlistId = created.id,
-                        resourceId = InsertPlaylistItemResourceId(kind = "youtube#video", videoId = cleanVideoId)
+                        playlistId = playlistId,
+                        resourceId = InsertPlaylistItemResourceId(kind = "youtube#video", videoId = videoId)
                     )
                 )
             )
-            executeJsonRequest(method = "POST", url = insertUrl, jsonBody = itemPayload)
+            executeJsonRequest(
+                method = "POST",
+                url = insertUrl,
+                jsonBody = itemPayload,
+                ignoreAlreadyExists = true
+            )
         }
-
-        return created.id
     }
 
     override suspend fun deletePlaylist(playlistId: String) {
@@ -343,10 +361,12 @@ class YouTubeMusicApiClient(
         method: String,
         url: String,
         jsonBody: String? = null,
-        explicitAccessToken: String? = null
+        explicitAccessToken: String? = null,
+        ignoreAlreadyExists: Boolean = false
     ): String {
         var forceRefresh = false
         var refreshedOnce = false
+        var rateLimitRetries = 0
 
         while (true) {
             val accessToken = explicitAccessToken ?: authProvider.getValidAccessToken(forceRefresh = forceRefresh)
@@ -381,8 +401,19 @@ class YouTubeMusicApiClient(
                 result.code == 401 -> {
                     throw AuthExpiredException("La sesión de YouTube Music expiró. Vuelve a conectar tu cuenta.")
                 }
-                result.code == 403 && isQuotaError(result.body) -> {
+                result.code == 409 && ignoreAlreadyExists && isAlreadyExistsError(result.body) -> {
+                    val path = runCatching { url.toHttpUrl().encodedPath }.getOrDefault(url.substringBefore('?'))
+                    runCatching {
+                        Log.w(TAG, "YouTube API $method $path returned 409 alreadyExists; skipping duplicate item")
+                    }
+                    return ""
+                }
+                (result.code == 403 || result.code == 429) && isQuotaError(result.body) -> {
                     throw QuotaExceededException("Se alcanzó la cuota diaria de la API de YouTube. Inténtalo más tarde.")
+                }
+                result.code == 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES -> {
+                    rateLimitRetries++
+                    delayMs(TRANSIENT_RATE_LIMIT_DELAY_MS)
                 }
                 else -> {
                     val detail = extractApiErrorDetail(result.body)
@@ -399,7 +430,12 @@ class YouTubeMusicApiClient(
 
     private fun isQuotaError(body: String): Boolean =
         body.contains("quotaExceeded", ignoreCase = true) ||
-            body.contains("dailyLimitExceeded", ignoreCase = true)
+            body.contains("dailyLimitExceeded", ignoreCase = true) ||
+            body.contains("quota exceeded", ignoreCase = true)
+
+    private fun isAlreadyExistsError(body: String): Boolean =
+        body.contains("alreadyExists", ignoreCase = true) ||
+            body.contains("already exists", ignoreCase = true)
 
     private fun extractApiErrorDetail(body: String): String? {
         if (body.isBlank()) return null
@@ -585,6 +621,8 @@ class YouTubeMusicApiClient(
         private const val SEARCH_MAX_RESULTS = 10
         private const val MAX_SEARCH_CACHE_ENTRIES = 500
         private const val MAX_ERROR_MESSAGE_CHARS = 160
+        private const val MAX_RATE_LIMIT_RETRIES = 2
+        private const val TRANSIENT_RATE_LIMIT_DELAY_MS = 1_500L
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val ISO_DURATION_REGEX = Regex("^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$")

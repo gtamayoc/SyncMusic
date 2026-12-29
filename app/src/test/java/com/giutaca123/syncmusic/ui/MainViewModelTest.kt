@@ -11,6 +11,7 @@ import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_ID
 import com.giutaca123.syncmusic.domain.model.LIKED_SONGS_PLAYLIST_NAME
 import com.giutaca123.syncmusic.domain.model.MusicProvider
 import com.giutaca123.syncmusic.domain.model.PlaylistSummary
+import com.giutaca123.syncmusic.domain.model.PlaylistTransferMode
 import com.giutaca123.syncmusic.domain.model.SpotifyTokens
 import com.giutaca123.syncmusic.domain.model.TrackInfo
 import com.giutaca123.syncmusic.domain.model.TransferDirection
@@ -60,15 +61,25 @@ class MainViewModelTest {
         override val provider: MusicProvider,
         playlists: List<PlaylistSummary>,
         private val tracks: List<TrackInfo> = emptyList(),
+        private val tracksByPlaylist: Map<String, List<TrackInfo>> = emptyMap(),
         private val failDeleteIds: Set<String> = emptySet()
     ) : MusicServiceClient {
         val currentPlaylists = playlists.toMutableList()
         val deletedIds = mutableListOf<String>()
+        val createdPlaylists = mutableListOf<Triple<String, String, List<String>>>()
+        val addedTracks = mutableListOf<Pair<String, List<String>>>()
 
         override suspend fun listPlaylists(): List<PlaylistSummary> = currentPlaylists.toList()
-        override suspend fun getPlaylistTracks(playlistId: String): List<TrackInfo> = tracks
+        override suspend fun getPlaylistTracks(playlistId: String): List<TrackInfo> =
+            tracksByPlaylist[playlistId] ?: tracks
         override suspend fun searchCandidates(track: TrackInfo): List<TrackInfo> = listOf(track.copy(id = "dest-${track.id}"))
-        override suspend fun createPlaylistWithTracks(name: String, description: String, trackIds: List<String>): String = "new-id"
+        override suspend fun createPlaylistWithTracks(name: String, description: String, trackIds: List<String>): String {
+            createdPlaylists += Triple(name, description, trackIds)
+            return "new-id-${createdPlaylists.size}"
+        }
+        override suspend fun addTracksToPlaylist(playlistId: String, trackIds: List<String>) {
+            addedTracks += playlistId to trackIds
+        }
         override suspend fun deletePlaylist(playlistId: String) {
             if (playlistId in failDeleteIds) throw IOException("No se pudo borrar $playlistId")
             deletedIds += playlistId
@@ -418,5 +429,412 @@ class MainViewModelTest {
         }
         assertEquals(listOf("$callback?code=code-fg&state=expected-state"), auth.handledRedirects)
         assertEquals("FG User", vm.uiState.value.spotifyAccountName)
+    }
+
+    @Test
+    fun `startTransfer detects duplicate name ignoring case and whitespace and resolves UpdateExisting`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val t1 = TrackInfo("t1", "Song One", listOf("Artist"))
+        val t2 = TrackInfo("t2", "Song Two", listOf("Artist"))
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(PlaylistSummary("sp-salir", "Salir 2.0", trackCount = 2)),
+            tracksByPlaylist = mapOf("sp-salir" to listOf(t1, t2))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-old", "  salir   2.0 ", trackCount = 1),
+                PlaylistSummary("yt-big", "SALIR 2.0", trackCount = 12)
+            ),
+            tracksByPlaylist = mapOf("yt-big" to listOf(TrackInfo("dest-t1", "Song One", listOf("Artist"))))
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.togglePlaylistSelection("sp-salir")
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        val pending = vm.uiState.value.pendingConflicts
+        assertNotNull(pending)
+        assertEquals(1, pending!!.conflicts.size)
+        assertEquals("yt-big", pending.currentConflict.primaryExistingPlaylist.id)
+        assertEquals(listOf("yt-big", "yt-old"), pending.currentConflict.existingPlaylists.map { it.id })
+        assertEquals(2, pending.currentConflict.duplicateCount)
+        assertNull(vm.uiState.value.transferReport)
+
+        vm.resolveCurrentPlaylistConflict(
+            PlaylistTransferMode.UpdateExisting(
+                targetPlaylistId = "yt-big",
+                targetPlaylistName = "SALIR 2.0"
+            )
+        )
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertTrue(ytm.createdPlaylists.isEmpty())
+        assertEquals(listOf("yt-big" to listOf("dest-t2")), ytm.addedTracks)
+        val outcome = vm.uiState.value.transferReport!!.outcomes.single()
+        assertTrue(outcome.wasUpdated)
+        assertEquals(1, outcome.addedCount)
+        assertEquals(1, outcome.alreadyPresentCount)
+    }
+
+    @Test
+    fun `resolveCurrentPlaylistConflict supports CreateNew CreateWithName multiple conflicts and cancel`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(
+                PlaylistSummary("sp-1", "Mix A"),
+                PlaylistSummary("sp-2", "Mix B")
+            ),
+            tracks = listOf(TrackInfo("t1", "Song", listOf("Artist")))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-1", "Mix A"),
+                PlaylistSummary("yt-2", "Mix B")
+            )
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.selectAllPlaylists()
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        // Cancel clears pendingConflicts without transferring
+        assertNotNull(vm.uiState.value.pendingConflicts)
+        vm.cancelConflictResolution()
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertTrue(ytm.createdPlaylists.isEmpty())
+
+        // Start again and resolve both sequentially
+        vm.startTransfer()
+        advanceUntilIdle()
+        assertEquals(0, vm.uiState.value.pendingConflicts!!.currentIndex)
+        vm.resolveCurrentPlaylistConflict(PlaylistTransferMode.CreateNew)
+        assertEquals(1, vm.uiState.value.pendingConflicts!!.currentIndex)
+        vm.resolveCurrentPlaylistConflict(PlaylistTransferMode.CreateWithName("Mix B (2)"))
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertEquals(listOf("Mix A", "Mix B (2)"), ytm.createdPlaylists.map { it.first })
+        assertNotNull(vm.uiState.value.transferReport)
+    }
+
+    @Test
+    fun `startTransfer ignores virtual Liked Songs playlist on destination for conflict detection`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(PlaylistSummary(LIKED_SONGS_PLAYLIST_ID, LIKED_SONGS_PLAYLIST_NAME, isLikedSongs = true)),
+            tracks = listOf(TrackInfo("t1", "Song", listOf("Artist")))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(PlaylistSummary(LIKED_SONGS_PLAYLIST_ID, LIKED_SONGS_PLAYLIST_NAME, isLikedSongs = true))
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.togglePlaylistSelection(LIKED_SONGS_PLAYLIST_ID)
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertEquals(listOf(LIKED_SONGS_PLAYLIST_NAME), ytm.createdPlaylists.map { it.first })
+        assertNotNull(vm.uiState.value.transferReport)
+    }
+
+    @Test
+    fun `suggestAlternativePlaylistName skips existing numbered suffixes`() {
+        val existing = setOf("salir 2.0", "salir 2.0 (2)")
+        assertEquals("Salir 2.0 (3)", suggestAlternativePlaylistName("Salir 2.0", existing))
+    }
+
+    @Test
+    fun `deleteConflictPlaylists deletes 2 of 3 duplicates leaving 1 then updates the remaining one`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val t1 = TrackInfo("t1", "Song One", listOf("Artist"))
+        val t2 = TrackInfo("t2", "Song Two", listOf("Artist"))
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(PlaylistSummary("sp-salir", "Salir 2.0", trackCount = 2)),
+            tracksByPlaylist = mapOf("sp-salir" to listOf(t1, t2))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-0", "Salir 2.0", trackCount = 0),
+                PlaylistSummary("yt-12", "Salir 2.0", trackCount = 12),
+                PlaylistSummary("yt-5", "Salir 2.0", trackCount = 5)
+            ),
+            tracksByPlaylist = mapOf("yt-12" to listOf(TrackInfo("dest-t1", "Song One", listOf("Artist"))))
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.togglePlaylistSelection("sp-salir")
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        val initial = vm.uiState.value.pendingConflicts!!
+        assertEquals(listOf("yt-12", "yt-5", "yt-0"), initial.currentConflict.existingPlaylists.map { it.id })
+
+        vm.deleteConflictPlaylists(setOf("yt-5", "yt-0"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("yt-5", "yt-0"), ytm.deletedIds)
+        val afterDelete = vm.uiState.value.pendingConflicts!!
+        assertFalse(afterDelete.isDeleting)
+        assertEquals(listOf("yt-12"), afterDelete.currentConflict.existingPlaylists.map { it.id })
+        assertNotNull(afterDelete.feedbackMessage)
+        assertNull(afterDelete.errorMessage)
+
+        vm.resolveCurrentPlaylistConflict(
+            PlaylistTransferMode.UpdateExisting("yt-12", "Salir 2.0")
+        )
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertTrue(ytm.createdPlaylists.isEmpty())
+        assertEquals(listOf("yt-12" to listOf("dest-t2")), ytm.addedTracks)
+        assertTrue(vm.uiState.value.transferReport!!.outcomes.single().wasUpdated)
+    }
+
+    @Test
+    fun `deleteConflictPlaylists deleting all duplicates creates fresh playlist immediately`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(PlaylistSummary("sp-salir", "Salir 2.0", trackCount = 1)),
+            tracks = listOf(TrackInfo("t1", "Song One", listOf("Artist")))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-1", "Salir 2.0", trackCount = 3),
+                PlaylistSummary("yt-2", "Salir 2.0", trackCount = 1)
+            )
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.togglePlaylistSelection("sp-salir")
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        vm.deleteConflictPlaylists(setOf("yt-1", "yt-2"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("yt-1", "yt-2"), ytm.deletedIds)
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertEquals(listOf("Salir 2.0"), ytm.createdPlaylists.map { it.first })
+        assertNotNull(vm.uiState.value.transferReport)
+    }
+
+    @Test
+    fun `deleteConflictPlaylists deleting all on first conflict advances to second conflict cleanly`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(
+                PlaylistSummary("sp-1", "Mix A"),
+                PlaylistSummary("sp-2", "Mix B")
+            ),
+            tracks = listOf(TrackInfo("t1", "Song", listOf("Artist")))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-a", "Mix A", trackCount = 4),
+                PlaylistSummary("yt-b", "Mix B", trackCount = 6)
+            )
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.selectAllPlaylists()
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        vm.deleteConflictPlaylists(setOf("yt-a"))
+        advanceUntilIdle()
+
+        val nextPending = vm.uiState.value.pendingConflicts!!
+        assertEquals(0, nextPending.currentIndex)
+        assertEquals("sp-2", nextPending.currentConflict.sourcePlaylist.id)
+        assertEquals(PlaylistTransferMode.CreateNew, nextPending.resolvedModes["sp-1"])
+        assertNotNull(nextPending.feedbackMessage)
+
+        vm.resolveCurrentPlaylistConflict(PlaylistTransferMode.UpdateExisting("yt-b", "Mix B"))
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pendingConflicts)
+        assertEquals(listOf("Mix A"), ytm.createdPlaylists.map { it.first })
+        assertEquals(listOf("yt-b" to listOf("dest-t1")), ytm.addedTracks)
+        assertNotNull(vm.uiState.value.transferReport)
+    }
+
+    @Test
+    fun `deleteConflictPlaylists keeps failed playlist and reports error on partial failure`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(PlaylistSummary("sp-salir", "Salir 2.0"))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-ok", "Salir 2.0", trackCount = 5),
+                PlaylistSummary("yt-fail", "Salir 2.0", trackCount = 2)
+            ),
+            failDeleteIds = setOf("yt-fail")
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.togglePlaylistSelection("sp-salir")
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        vm.deleteConflictPlaylists(setOf("yt-ok", "yt-fail"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("yt-ok"), ytm.deletedIds)
+        val pending = vm.uiState.value.pendingConflicts!!
+        assertEquals(listOf("yt-fail"), pending.currentConflict.existingPlaylists.map { it.id })
+        assertTrue(pending.errorMessage.orEmpty().contains("1 de 2"))
+        assertNull(vm.uiState.value.transferReport)
+    }
+
+    @Test
+    fun `resolveCurrentPlaylistConflict updates explicitly chosen non-primary duplicate`() = runTest(testDispatcher) {
+        val store = InMemorySessionStore().apply {
+            saveSpotifyTokens(SpotifyTokens("tok", "ref", Long.MAX_VALUE, "u1", "Spotify User"))
+            saveYouTubeAuthSession(YouTubeAuthSession("yt", Long.MAX_VALUE, "YT User"))
+        }
+        val spotify = StubClient(
+            MusicProvider.SPOTIFY,
+            listOf(PlaylistSummary("sp-salir", "Salir 2.0")),
+            tracks = listOf(TrackInfo("t1", "Song One", listOf("Artist")))
+        )
+        val ytm = StubClient(
+            MusicProvider.YOUTUBE_MUSIC,
+            listOf(
+                PlaylistSummary("yt-big", "Salir 2.0", trackCount = 10),
+                PlaylistSummary("yt-small", "Salir 2.0", trackCount = 2)
+            )
+        )
+        val vm = MainViewModel(
+            sessionStore = store,
+            spotifyAuth = StubSpotifyAuth(isClientConfigured = true),
+            spotifyClient = spotify,
+            ytMusicAuth = StubYouTubeAuth(store),
+            ytMusicClient = ytm,
+            ytMusicVerifier = verifier,
+            transferService = PlaylistTransferService(spotify, ytm),
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        vm.togglePlaylistSelection("sp-salir")
+        vm.startTransfer()
+        advanceUntilIdle()
+
+        vm.resolveCurrentPlaylistConflict(PlaylistTransferMode.UpdateExisting("yt-small", "Salir 2.0"))
+        advanceUntilIdle()
+
+        assertTrue(ytm.createdPlaylists.isEmpty())
+        assertEquals(listOf("yt-small" to listOf("dest-t1")), ytm.addedTracks)
+        assertEquals("yt-small", vm.uiState.value.transferReport!!.outcomes.single().destinationPlaylistId)
     }
 }
