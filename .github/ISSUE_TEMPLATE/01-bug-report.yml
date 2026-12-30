@@ -51,12 +51,12 @@ body:
       required: true
 
   - type: dropdown
-    id: spotify_auth
+    id: ytmusic_account
     attributes:
-      label: Modo de autenticación de Spotify
+      label: Tipo de cuenta de YouTube Music
       options:
-        - "OAuth 2.0 PKCE (navegador externo)"
-        - "Sesión web (WebView)"
+        - "Cuenta personal"
+        - "Cuenta de Marca (Brand Account)"
         - "No aplica"
     validations:
       required: true
@@ -65,7 +65,7 @@ body:
     id: app_version
     attributes:
       label: Versión de SyncMusic
-      placeholder: "1.0.1 (2)"
+      placeholder: "1.1.0 (3)"
     validations:
       required: true
 
@@ -73,7 +73,7 @@ body:
     id: device_os
     attributes:
       label: Versión de Android y modelo del dispositivo
-      placeholder: "Android 15 — Pixel 8"
+      placeholder: "Android 16 — Pixel 8 / Galaxy A21s"
     validations:
       required: true
 

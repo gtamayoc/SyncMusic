@@ -1,5 +1,8 @@
 # Cumplimiento para Google Play — SyncMusic (`1.1.0 (3)`)
 
+> [!NOTE]
+> La versión `1.1.0 (versionCode = 3)` está orientada a **distribución directa por APK** (GitHub Releases) mediante WebView local + InnerTube en YouTube Music para evitar el límite de cuota diaria de YouTube Data API v3 y soportar cuentas de marca (*Brand Accounts*). Este documento se conserva como referencia archivada para una eventual variante exclusiva de Google Play.
+
 Este documento resume la auditoría de **SyncMusic** (`com.giutaca123.syncmusic`) alineada con `RECURSOS Y APRENDIZAJES` y qué pasos manuales deben completarse en **Google Cloud Console**, **Spotify Developer Dashboard** y **Google Play Console** antes de publicar.
 
 La checklist operativa completa (incluyendo la configuración paso a paso de Google Cloud y Spotify) está en [`../CHECKLIST-LANZAMIENTO.md`](../CHECKLIST-LANZAMIENTO.md).

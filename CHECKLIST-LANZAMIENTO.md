@@ -1,5 +1,8 @@
 # Checklist de lanzamiento — SyncMusic
 
+> [!NOTE]
+> La versión `1.1.0 (versionCode = 3)` está orientada a **distribución directa por APK** (GitHub Releases) mediante WebView local + InnerTube en YouTube Music para evitar el límite de cuota diaria de YouTube Data API v3 y soportar cuentas de marca (*Brand Accounts*). Esta checklist se conserva como referencia archivada para una eventual variante exclusiva de Google Play.
+
 Paquete: `com.giutaca123.syncmusic` · Versión objetivo: `1.1.0 (versionCode 3)`
 
 Basado en la plantilla de `RECURSOS Y APRENDIZAJES` y complementado con [`docs/GOOGLE_PLAY_COMPLIANCE.md`](docs/GOOGLE_PLAY_COMPLIANCE.md) y [`docs/PLAY_STORE_LISTING.md`](docs/PLAY_STORE_LISTING.md).

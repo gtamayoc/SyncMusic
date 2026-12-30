@@ -5,7 +5,8 @@ Gracias por tu interés en contribuir a **SyncMusic**. Este proyecto mantiene un
 ## Requisitos previos
 
 - **JDK 17**
-- **Android SDK 36** (`minSdk 26`, `targetSdk 36`)
+- **Android SDK 37.1** (`compileSdk = 37.1`, `minSdk = 26`, `targetSdk = 36`)
+- **Gradle 9.9.4** / **AGP 9.5.3** con Kotlin integrado (**Kotlin 2.5.0**)
 - Archivo `local.properties` configurado a partir de `local.properties.example` (nunca subas `local.properties` ni credenciales reales al repositorio).
 
 ## Flujo de trabajo con Git

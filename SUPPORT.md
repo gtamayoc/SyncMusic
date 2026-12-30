@@ -17,10 +17,12 @@ Verifica que `http://127.0.0.1:43219/callback` esté guardado exactamente igual 
 ### Spotify devuelve HTTP 403 al consultar el perfil
 En el nivel Personal (Development Mode) de la Spotify Web API, el titular de la app necesita Spotify Premium y solo pueden iniciar sesión el titular + hasta 5 cuentas añadidas en **User Management** del panel de Spotify. Para usuarios públicos se requiere aprobación **Extended Quota / Business**.
 
-### YouTube Music no entrega token OAuth al pulsar Conectar
-Verifica en Google Cloud Console que la **YouTube Data API v3** esté habilitada, que tu correo esté en **Audience / Test users** (si la pantalla de consentimiento sigue en *Testing*) y que exista un **OAuth Client ID de tipo Android** con `packageName = com.giutaca123.syncmusic` y la huella **SHA-1** del build instalado (`.\gradlew.bat signingReport`).
-- Si Google muestra *«no completó el proceso de verificación»*, agrega la cuenta en **Audience → Test users** y pulsa **Continuar** en el aviso *«Google no verificó esta app»* (normal mientras está en *Testing*).
-- No incluyas archivos `client_secret_*.json` descargados en el proyecto Android (no son necesarios para `AuthorizationClient` y están ignorados por `.gitignore`).
+### Spotify devuelve `403 Insufficient client scope` al eliminar una playlist
+Los tokens antiguos no incluían el scope `user-library-modify`. Pulsa **Desconectar** junto a Spotify y vuelve a iniciar sesión para otorgar los permisos actualizados.
+
+### YouTube Music no muestra mis playlists o la sesión expiró
+1. Al iniciar sesión en **YouTube Music** desde el diálogo integrado, verifica que esté seleccionado tu canal personal o **Cuenta de Marca (*Brand Account*)** antes de pulsar **«Usar esta cuenta»**.
+2. Si tus playlists dejaron de cargar o aparece un error de sesión expirada, pulsa **Desconectar** junto a YouTube Music (esto limpia las cookies locales del WebView y la sesión cifrada) y vuelve a iniciar sesión.
 
 ### ¿Cómo elimino mis sesiones o datos locales?
 Pulsa **Desconectar** junto a Spotify o YouTube Music dentro de la app, o consulta la guía de [Eliminación de datos](https://gtamayoc.github.io/SyncMusic/data-deletion.html).

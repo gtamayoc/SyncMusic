@@ -6,8 +6,8 @@ Solo la rama principal (`main`) y la versión estable más reciente reciben corr
 
 | Versión | Soporte de seguridad |
 | :--- | :---: |
-| `1.0.x` | Sí |
-| `< 1.0.0` | No |
+| `1.1.x` | Sí |
+| `< 1.1.0` | No |
 
 ## Arquitectura de seguridad
 
